@@ -11,7 +11,7 @@ use crate::youtube::streams::{parse_mime_metadata, select_best_pair};
 use async_trait::async_trait;
 use innertube_rs::endpoints::player::resolve_stream_url_full;
 use innertube_rs::models::search::SearchResultItem;
-use innertube_rs::{Innertube, StreamingFormat};
+use innertube_rs::{GetVideoInfoOptions, Innertube, StreamingFormat};
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
@@ -22,15 +22,86 @@ pub struct InnerTubeProvider {
     client: OnceCell<Arc<Innertube>>,
     cache: AppCache,
     adblock: AdblockService,
+    probe_http: reqwest::Client,
 }
 
 impl InnerTubeProvider {
     pub fn new(cache: AppCache, adblock: AdblockService) -> Self {
+        let probe_http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(4))
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .unwrap_or_default();
         Self {
             client: OnceCell::new(),
             cache,
             adblock,
+            probe_http,
         }
+    }
+
+    /// Lightweight `Range: bytes=0-0` check to catch dead/403 signed URLs before handing
+    /// them to libmpv or ExoPlayer. Returns `true` for 200/206 (or ambiguous network errors
+    /// so we don't falsely reject valid streams on flaky connections).
+    async fn probe_stream_reachable(&self, url: &str) -> bool {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return true;
+        }
+        let resp = self
+            .probe_http
+            .get(url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            )
+            .header("Range", "bytes=0-0")
+            .send()
+            .await;
+        match resp {
+            Ok(r) => {
+                let code = r.status().as_u16();
+                if matches!(code, 403 | 404 | 410) {
+                    warn!(status = code, "Pre-flight stream probe rejected URL");
+                    false
+                } else {
+                    true
+                }
+            }
+            Err(_) => true,
+        }
+    }
+
+    fn build_resolved_from_player_response(
+        yt: &Innertube,
+        video_id: &str,
+        pr: &innertube_rs::PlayerResponse,
+        preferred_quality: QualityPreset,
+    ) -> Result<ResolvedStreams, ProviderError> {
+        let captions = Self::extract_captions(pr);
+        let streaming = pr
+            .streaming_data
+            .as_ref()
+            .ok_or_else(|| ProviderError::NoPlayableStream(video_id.to_string()))?;
+
+        let mut all_formats = Vec::new();
+        for f in &streaming.formats {
+            if let Some(sf) = Self::decipher_format(yt, f) {
+                all_formats.push(sf);
+            }
+        }
+        for f in &streaming.adaptive_formats {
+            if let Some(sf) = Self::decipher_format(yt, f) {
+                all_formats.push(sf);
+            }
+        }
+
+        select_best_pair(
+            video_id,
+            all_formats,
+            captions,
+            streaming.hls_manifest_url.clone(),
+            preferred_quality,
+        )
     }
 
     async fn get_client(&self) -> Result<Arc<Innertube>, ProviderError> {
@@ -414,31 +485,55 @@ impl YouTubeProvider for InnerTubeProvider {
             .await
             .map_err(Self::map_innertube_err)?;
 
-        let captions = Self::extract_captions(&pr);
-        let streaming = pr
-            .streaming_data
-            .as_ref()
-            .ok_or_else(|| ProviderError::NoPlayableStream(video_id.to_string()))?;
+        let mut resolved =
+            Self::build_resolved_from_player_response(&yt, video_id, &pr, preferred_quality)?;
 
-        let mut all_formats = Vec::new();
-        for f in &streaming.formats {
-            if let Some(sf) = Self::decipher_format(&yt, f) {
-                all_formats.push(sf);
-            }
-        }
-        for f in &streaming.adaptive_formats {
-            if let Some(sf) = Self::decipher_format(&yt, f) {
-                all_formats.push(sf);
+        // Pre-flight check the chosen stream URL. If YouTube rejects the default client's URL
+        // with HTTP 403/404/410, automatically fall back across alternative InnerTube clients.
+        let mut reachable = self.probe_stream_reachable(&resolved.video_url).await;
+        if reachable {
+            if let Some(ref au) = resolved.audio_url {
+                reachable = self.probe_stream_reachable(au).await;
             }
         }
 
-        let resolved = select_best_pair(
-            video_id,
-            all_formats,
-            captions,
-            streaming.hls_manifest_url.clone(),
-            preferred_quality,
-        )?;
+        if !reachable {
+            let fallback_clients = ["ANDROID_VR", "IOS", "ANDROID", "MWEB", "VISIONOS"];
+            for client_name in fallback_clients {
+                let opts = GetVideoInfoOptions {
+                    client: Some(client_name.to_string()),
+                    ..Default::default()
+                };
+                match yt.get_basic_info(video_id, Some(&opts)).await {
+                    Ok(info) => {
+                        if let Ok(candidate) = Self::build_resolved_from_player_response(
+                            &yt,
+                            video_id,
+                            &info.player_response,
+                            preferred_quality,
+                        ) {
+                            let vid_ok = self.probe_stream_reachable(&candidate.video_url).await;
+                            let aud_ok = match candidate.audio_url.as_deref() {
+                                Some(au) => self.probe_stream_reachable(au).await,
+                                None => true,
+                            };
+                            if vid_ok && aud_ok {
+                                info!(
+                                    video_id,
+                                    client = client_name,
+                                    "Recovered playable stream via fallback InnerTube client"
+                                );
+                                resolved = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        debug!(video_id, client = client_name, error = %e, "Fallback client failed");
+                    }
+                }
+            }
+        }
 
         info!(
             video_id,

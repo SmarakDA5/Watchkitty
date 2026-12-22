@@ -1,7 +1,9 @@
 use crate::models::UserPreferences;
 use std::path::Path;
 use thiserror::Error;
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(target_os = "windows")]
+use tracing::warn;
 
 #[derive(Debug, Error)]
 pub enum SttError {
