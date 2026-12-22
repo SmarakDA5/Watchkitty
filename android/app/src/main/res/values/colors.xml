@@ -1,0 +1,12 @@
+<resources>
+    <color name="bg_dark">#0E1116</color>
+    <color name="surface_dark">#161B22</color>
+    <color name="surface_elevated_dark">#1E242E</color>
+    <color name="border_dark">#303947</color>
+    <color name="text_primary_dark">#ECF1F7</color>
+    <color name="text_secondary_dark">#ADBACC</color>
+    <color name="accent_teal">#2DBAA8</color>
+    <color name="accent_teal_dark">#0A1717</color>
+    <color name="warning_amber">#F1B83E</color>
+    <color name="danger_red">#E55959</color>
+</resources>

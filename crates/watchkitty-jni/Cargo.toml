@@ -1,0 +1,20 @@
+[package]
+name = "watchkitty-jni"
+version = "0.1.0"
+edition = "2024"
+description = "JNI bridge exposing watchkitty-core to Android (API 21+) and Android TV"
+
+[lib]
+name = "watchkitty_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+watchkitty-core = { path = "../watchkitty-core" }
+jni = "0.21.1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "deflate"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"

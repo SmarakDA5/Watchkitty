@@ -1,0 +1,36 @@
+[workspace]
+members = [".", "crates/watchkitty-core", "crates/watchkitty-jni"]
+resolver = "2"
+
+[package]
+name = "watchkitty"
+version = "0.1.0"
+edition = "2024"
+description = "Watchkitty — native multiplatform YouTube client (Windows & Linux desktop via Iced + libmpv; Android & Android TV via watchkitty-jni)"
+
+[dependencies]
+watchkitty-core = { path = "crates/watchkitty-core" }
+
+# Desktop GUI (Windows & Linux)
+iced = { version = "0.14.0", features = ["tokio", "image", "svg", "canvas", "advanced"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# Async runtime & networking
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net"] }
+tokio-util = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "deflate"] }
+
+# Native media playback via libmpv (Windows & Linux)
+libmpv2 = "7.0.1"
+libmpv2-sys = "4.0.1"
+
+# Serialization, logging & errors
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+thiserror = "2"
+anyhow = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+serde_json = "1"

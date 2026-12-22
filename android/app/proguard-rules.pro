@@ -1,0 +1,1 @@
+-keep class com.watchkitty.app.WatchkittyCore { *; }
