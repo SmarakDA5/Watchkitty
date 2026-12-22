@@ -1,7 +1,9 @@
 package com.watchkitty.app
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.speech.RecognizerIntent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -36,6 +38,7 @@ class MainActivity : Activity() {
     private lateinit var miniTitle: TextView
     private lateinit var miniSub: TextView
     private lateinit var miniPlayBtn: Button
+    private val VOICE_SEARCH_REQ = 402
     private var activeTab = "home"
     private var searchGen = 0L
 
@@ -147,13 +150,16 @@ class MainActivity : Activity() {
                 } else false
             }
         }
+        val voiceBtn = styledButton("Mic") { startVoiceSearch() }
         val searchBtn = styledButton("Search") { runSearch(searchInput.text.toString()) }
         val settingsBtn = styledButton("Settings") {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         header.addView(title)
         header.addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(spacerW(dp(8)))
+        header.addView(spacerW(dp(6)))
+        header.addView(voiceBtn)
+        header.addView(spacerW(dp(6)))
         header.addView(searchBtn)
         header.addView(spacerW(dp(6)))
         header.addView(settingsBtn)
@@ -707,6 +713,36 @@ class MainActivity : Activity() {
         put("channel_name", s.optString("channel_name"))
         put("thumbnail_url", s.opt("thumbnail_url"))
         put("duration_seconds", s.opt("duration_seconds"))
+    }
+
+    private fun startVoiceSearch() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to search Watchkitty…")
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, VOICE_SEARCH_REQ)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(
+                this,
+                "No speech recognition service installed on this device.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == VOICE_SEARCH_REQ && resultCode == RESULT_OK) {
+            val matches = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val transcript = matches?.firstOrNull()?.trim().orEmpty()
+            if (transcript.isNotEmpty()) {
+                searchInput.setText(transcript)
+                runSearch(transcript)
+            }
+        }
     }
 
     private fun openPlayer(video: JSONObject) {

@@ -74,6 +74,10 @@ pub struct WatchkittyApp {
     search_loading: bool,
     search_error: Option<String>,
     search_results: Option<SearchResults>,
+    voice_recorder: Option<crate::voice::VoiceRecorder>,
+    voice_recording: bool,
+    voice_transcribing: bool,
+    voice_status: Option<String>,
 
     // Video page state
     current_details: Option<VideoDetails>,
@@ -212,6 +216,10 @@ impl WatchkittyApp {
             search_loading: false,
             search_error: None,
             search_results: None,
+            voice_recorder: None,
+            voice_recording: false,
+            voice_transcribing: false,
+            voice_status: None,
             current_details: None,
             stream_generation: 0,
             streams_loading: false,
@@ -505,6 +513,70 @@ impl WatchkittyApp {
                         if !e.to_ascii_lowercase().contains("canceled") {
                             self.search_error = Some(e);
                         }
+                        Task::none()
+                    }
+                }
+            }
+            Message::ToggleVoiceSearch => {
+                if self.voice_transcribing {
+                    return Task::none();
+                }
+                if self.voice_recording {
+                    self.voice_recording = false;
+                    let Some(rec) = self.voice_recorder.take() else {
+                        self.voice_status = None;
+                        return Task::none();
+                    };
+                    match rec.stop() {
+                        Ok(wav_path) => {
+                            self.voice_transcribing = true;
+                            self.voice_status = Some("Transcribing recorded audio…".to_string());
+                            let prefs = self.prefs.clone();
+                            let http = self.http.clone();
+                            Task::perform(
+                                async move {
+                                    let res = crate::stt::transcribe_wav_file(&wav_path, &prefs, &http)
+                                        .await
+                                        .map_err(|e| e.to_string());
+                                    let _ = tokio::fs::remove_file(&wav_path).await;
+                                    res
+                                },
+                                Message::VoiceTranscriptionFinished,
+                            )
+                        }
+                        Err(e) => {
+                            self.voice_status = Some(format!("Microphone error: {e}"));
+                            Task::none()
+                        }
+                    }
+                } else {
+                    match crate::voice::VoiceRecorder::start(&self.paths.cache_dir) {
+                        Ok(rec) => {
+                            self.voice_recorder = Some(rec);
+                            self.voice_recording = true;
+                            self.voice_status = Some(
+                                "Recording from microphone… click 'Stop & Transcribe' when finished."
+                                    .to_string(),
+                            );
+                        }
+                        Err(e) => {
+                            self.voice_status = Some(format!("Microphone error: {e}"));
+                        }
+                    }
+                    Task::none()
+                }
+            }
+            Message::VoiceTranscriptionFinished(res) => {
+                self.voice_transcribing = false;
+                match res {
+                    Ok(transcript) => {
+                        let clean = transcript.trim().to_string();
+                        self.voice_status = Some(format!("Transcribed: \"{clean}\""));
+                        self.search_query = clean.clone();
+                        self.update(Message::SearchSubmitted(clean))
+                    }
+                    Err(e) => {
+                        self.voice_status = Some(e);
                         Task::none()
                     }
                 }
@@ -1457,6 +1529,26 @@ impl WatchkittyApp {
                 self.filter_lists = lists;
                 Task::none()
             }
+            Message::SttEndpointChanged(u) => {
+                self.prefs.stt_endpoint_url = u;
+                Task::none()
+            }
+            Message::SttApiKeyChanged(k) => {
+                self.prefs.stt_api_key = k;
+                Task::none()
+            }
+            Message::SttModelChanged(m) => {
+                self.prefs.stt_model = m;
+                Task::none()
+            }
+            Message::SttLanguageChanged(l) => {
+                self.prefs.stt_language = l;
+                Task::none()
+            }
+            Message::SaveSttSettings => {
+                self.settings_banner = Some("Audio transcription settings saved.".to_string());
+                self.persist_prefs_task()
+            }
             Message::ClearBanner => {
                 self.settings_banner = None;
                 Task::none()
@@ -1503,6 +1595,9 @@ impl WatchkittyApp {
                 &self.search_query,
                 self.search_filter,
                 self.search_loading,
+                self.voice_recording,
+                self.voice_transcribing,
+                self.voice_status.as_deref(),
                 self.search_error.as_deref(),
                 self.search_results.as_ref(),
                 &self.subscribed_ids,

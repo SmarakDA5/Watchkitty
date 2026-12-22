@@ -1,5 +1,6 @@
 pub mod controller;
 pub mod mpv;
+pub mod proxy;
 
 use std::sync::{Arc, Mutex};
 use thiserror::Error;

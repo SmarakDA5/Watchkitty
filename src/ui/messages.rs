@@ -49,6 +49,8 @@ pub enum Message {
     CancelSearch,
     SetSearchFilter(SearchFilter),
     SearchFinished(u64, Result<SearchResults, String>),
+    ToggleVoiceSearch,
+    VoiceTranscriptionFinished(Result<String, String>),
 
     // Video playback & loading
     OpenVideo(VideoSummary),
@@ -157,6 +159,13 @@ pub enum Message {
     CustomRulesChanged(String),
     SaveCustomRules,
     FilterListsReloaded(Vec<FilterListEntry>),
+
+    // Settings: Audio Transcription (Voice Search)
+    SttEndpointChanged(String),
+    SttApiKeyChanged(String),
+    SttModelChanged(String),
+    SttLanguageChanged(String),
+    SaveSttSettings,
 
     // Status toast dismissal
     ClearBanner,

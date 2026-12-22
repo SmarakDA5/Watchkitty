@@ -617,6 +617,10 @@ pub struct UserPreferences {
     pub sponsorblock_user_id: String,
     pub adblock_enabled: bool,
     pub show_related_videos: bool,
+    pub stt_endpoint_url: String,
+    pub stt_api_key: String,
+    pub stt_model: String,
+    pub stt_language: String,
 }
 
 impl Default for UserPreferences {
@@ -638,6 +642,10 @@ impl Default for UserPreferences {
             sponsorblock_user_id: generate_anon_user_id(),
             adblock_enabled: true,
             show_related_videos: true,
+            stt_endpoint_url: String::new(),
+            stt_api_key: String::new(),
+            stt_model: "whisper-1".to_string(),
+            stt_language: String::new(),
         }
     }
 }

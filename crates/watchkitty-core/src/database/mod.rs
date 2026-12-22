@@ -405,6 +405,14 @@ impl Database {
                 }
                 "adblock_enabled" => prefs.adblock_enabled = val == "true",
                 "show_related_videos" => prefs.show_related_videos = val == "true",
+                "stt_endpoint_url" => prefs.stt_endpoint_url = val,
+                "stt_api_key" => prefs.stt_api_key = val,
+                "stt_model" => {
+                    if !val.trim().is_empty() {
+                        prefs.stt_model = val;
+                    }
+                }
+                "stt_language" => prefs.stt_language = val,
                 _ => {}
             }
         }
@@ -434,6 +442,10 @@ impl Database {
             ("sponsorblock_user_id", prefs.sponsorblock_user_id.clone()),
             ("adblock_enabled", prefs.adblock_enabled.to_string()),
             ("show_related_videos", prefs.show_related_videos.to_string()),
+            ("stt_endpoint_url", prefs.stt_endpoint_url.clone()),
+            ("stt_api_key", prefs.stt_api_key.clone()),
+            ("stt_model", prefs.stt_model.clone()),
+            ("stt_language", prefs.stt_language.clone()),
         ];
         for (k, v) in pairs {
             self.set_pref(k, &v).await?;

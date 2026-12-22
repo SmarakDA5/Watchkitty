@@ -1,8 +1,8 @@
 use crate::models::{ChannelSummary, SearchFilter, SearchResults, ThemeMode};
 use crate::ui::messages::Message;
 use crate::ui::{
-    card_style, muted_text, outline_button_style, primary_button_style, thumbnail_box,
-    toggle_button_style, truncate_text, PaletteTokens,
+    card_style, danger_button_style, muted_text, outline_button_style, primary_button_style,
+    thumbnail_box, toggle_button_style, truncate_text, PaletteTokens,
 };
 use crate::youtube::metadata::join_meta;
 use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
@@ -15,6 +15,9 @@ pub fn view<'a>(
     query: &'a str,
     filter: SearchFilter,
     is_loading: bool,
+    voice_recording: bool,
+    voice_transcribing: bool,
+    voice_status: Option<&'a str>,
     error: Option<&'a str>,
     results: Option<&'a SearchResults>,
     subscribed_ids: &'a HashSet<String>,
@@ -29,6 +32,25 @@ pub fn view<'a>(
         .on_input(Message::SearchInputChanged)
         .on_submit(Message::SearchSubmitted(query.to_string()))
         .width(Length::Fill);
+
+    let voice_btn: Element<'a, Message> = if voice_recording {
+        button(text("Stop & Transcribe").size(13))
+            .padding([10, 14])
+            .style(danger_button_style(mode))
+            .on_press(Message::ToggleVoiceSearch)
+            .into()
+    } else if voice_transcribing {
+        button(text("Transcribing…").size(13))
+            .padding([10, 14])
+            .style(outline_button_style(mode))
+            .into()
+    } else {
+        button(text("Transcribe Audio").size(13))
+            .padding([10, 14])
+            .style(outline_button_style(mode))
+            .on_press(Message::ToggleVoiceSearch)
+            .into()
+    };
 
     let action_btn: Element<'a, Message> = if is_loading {
         button(text("Cancel").size(13))
@@ -53,6 +75,20 @@ pub fn view<'a>(
     .spacing(8);
 
     let mut body = column![].spacing(14).width(Length::Fill);
+
+    if let Some(vstatus) = voice_status {
+        let color = if voice_recording || voice_transcribing {
+            t.accent
+        } else {
+            t.warning
+        };
+        body = body.push(
+            container(text(vstatus).size(13).color(color))
+                .padding(12)
+                .width(Length::Fill)
+                .style(card_style(mode)),
+        );
+    }
 
     if is_loading {
         body = body.push(
@@ -294,7 +330,9 @@ pub fn view<'a>(
     }
 
     let content = column![
-        row![input, action_btn].spacing(10).align_y(Alignment::Center),
+        row![input, voice_btn, action_btn]
+            .spacing(10)
+            .align_y(Alignment::Center),
         tabs,
         body,
     ]

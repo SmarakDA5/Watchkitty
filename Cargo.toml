@@ -18,7 +18,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # Async runtime & networking
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net"] }
 tokio-util = "0.7"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "deflate"] }
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "deflate", "stream"] }
 
 # Native media playback via libmpv (Windows & Linux)
 libmpv2 = "7.0.1"

@@ -786,3 +786,25 @@ fn download_planner_supports_video_only_audio_only_and_video_audio() {
     assert_eq!(va.primary_format.itag, Some(137));
     assert_eq!(va.secondary_audio.as_ref().unwrap().itag, Some(140));
 }
+
+#[test]
+fn parses_stt_responses_and_proxy_routing() {
+    use watchkitty::player::proxy::should_proxy_url;
+    use watchkitty::stt::parse_transcription_response;
+
+    assert_eq!(
+        parse_transcription_response(r#"{"text": " Lakshmi Panchali "}"#).unwrap(),
+        "Lakshmi Panchali"
+    );
+    assert_eq!(
+        parse_transcription_response("  Rust programming  ").unwrap(),
+        "Rust programming"
+    );
+    assert!(parse_transcription_response(r#"{"text": "   "}"#).is_err());
+    assert!(parse_transcription_response(r#"{"error": {"message": "bad key"}}"#).is_err());
+    assert!(parse_transcription_response("   ").is_err());
+
+    assert!(should_proxy_url("https://rr1---sn-abc.googlevideo.com/videoplayback?itag=137"));
+    assert!(should_proxy_url("https://www.youtube.com/api/timedtext?v=abc"));
+    assert!(!should_proxy_url("https://example.com/file.mp4"));
+}

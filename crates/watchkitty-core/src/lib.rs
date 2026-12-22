@@ -5,4 +5,5 @@ pub mod database;
 pub mod downloader;
 pub mod models;
 pub mod sponsorblock;
+pub mod stt;
 pub mod youtube;

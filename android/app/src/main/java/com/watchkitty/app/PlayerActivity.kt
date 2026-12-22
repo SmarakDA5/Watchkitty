@@ -688,7 +688,8 @@ class PlayerActivity : Activity() {
                     val hlsUrl = if (streams.isNull("hls_manifest_url")) "" else streams.optString("hls_manifest_url", "")
 
                     val dataSourceFactory = DefaultHttpDataSource.Factory()
-                        .setUserAgent("Mozilla/5.0 Watchkitty/0.1.0")
+                        .setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15")
+                        .setDefaultRequestProperties(mapOf("Referer" to "https://www.youtube.com/"))
                         .setAllowCrossProtocolRedirects(true)
 
                     val mediaSource = if (audioOnlyMode) {

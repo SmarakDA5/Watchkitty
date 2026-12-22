@@ -346,6 +346,11 @@ fn run_mpv_thread(
         init.set_option("hwdec", if initial_hwdec { "auto-copy" } else { "no" })?;
         init.set_option("volume", initial_volume.clamp(0.0, 130.0))?;
         init.set_option("network-timeout", 15i64)?;
+        init.set_option(
+            "user-agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        )?;
+        init.set_option("referrer", "https://www.youtube.com/")?;
         if headless {
             init.set_option("ao", "null")?;
         }
@@ -377,6 +382,14 @@ fn run_mpv_thread(
     info!("libmpv player initialized with SW render context");
     let _ = ready_tx.send(Ok(()));
 
+    let stream_proxy = match crate::player::proxy::LocalStreamProxy::start(None) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            warn!(error = %e, "Falling back to direct libmpv HTTP (no loopback proxy)");
+            None
+        }
+    };
+
     let mut pending_audio: Option<String> = None;
     let mut pending_subs: Vec<String> = Vec::new();
     let mut pending_seek: Option<f64> = None;
@@ -398,14 +411,30 @@ fn run_mpv_thread(
                     );
                     let _ = mpv.set_property("hwdec", if req.hwdec { "auto-copy" } else { "no" });
                     let _ = mpv.set_property("force-media-title", req.title.as_str());
-                    pending_audio = req.audio_url;
+                    let effective_video_url = if let Some(ref p) = stream_proxy {
+                        if crate::player::proxy::should_proxy_url(&req.video_url) {
+                            p.register_url(&req.video_url, None, None)
+                        } else {
+                            req.video_url.clone()
+                        }
+                    } else {
+                        req.video_url.clone()
+                    };
+                    pending_audio = req.audio_url.map(|au| {
+                        if let Some(ref p) = stream_proxy {
+                            if crate::player::proxy::should_proxy_url(&au) {
+                                return p.register_url(&au, None, None);
+                            }
+                        }
+                        au
+                    });
                     pending_subs = req.subtitle_urls;
                     pending_seek = if req.start_seconds > 1.0 {
                         Some(req.start_seconds)
                     } else {
                         None
                     };
-                    if let Err(e) = mpv.command("loadfile", &[&req.video_url, "replace"]) {
+                    if let Err(e) = mpv.command("loadfile", &[&effective_video_url, "replace"]) {
                         let msg = format!("loadfile failed: {e}");
                         error!("{msg}");
                         let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
@@ -547,7 +576,11 @@ fn run_mpv_thread(
                                 };
                                 warn!(error = %err_str, "mpv END_FILE with error");
                                 s.status = PlaybackStatus::Error;
-                                s.last_error = Some(format!("Stream playback failed: {err_str}"));
+                                let detail = s.last_error.take();
+                                s.last_error = Some(match detail {
+                                    Some(d) => format!("Stream playback failed: {err_str} ({d})"),
+                                    None => format!("Stream playback failed: {err_str}"),
+                                });
                                 s.end_of_file_reason = Some("error".to_string());
                             }
                             libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF => {
@@ -571,10 +604,14 @@ fn run_mpv_thread(
                                 <= libmpv2_sys::mpv_log_level_MPV_LOG_LEVEL_ERROR
                             {
                                 warn!(component = %prefix, "libmpv: {trimmed}");
-                                // Capture HTTP 403/410 errors early for automatic expired-URL recovery.
-                                if trimmed.contains("403")
+                                // Capture HTTP/TLS errors early so END_FILE preserves the real root cause.
+                                if trimmed.contains("HTTP error")
+                                    || trimmed.contains("403")
                                     || trimmed.contains("410")
+                                    || trimmed.contains("404")
                                     || trimmed.contains("Forbidden")
+                                    || trimmed.contains("TLS")
+                                    || trimmed.contains("SSL")
                                 {
                                     let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
                                     if s.last_error.is_none() {

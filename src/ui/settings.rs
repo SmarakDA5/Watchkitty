@@ -479,11 +479,79 @@ pub fn view<'a>(
     .width(Length::Fill)
     .style(card_style(mode));
 
+    let voice_section = container(
+        column![
+            text("Audio Transcription (Voice Search)")
+                .size(16)
+                .color(t.text_primary),
+            muted_text(
+                "Used by the 'Transcribe Audio' button in Search. Point to a local whisper.cpp server (e.g. http://127.0.0.1:8080/inference), any OpenAI-compatible /v1/audio/transcriptions API, or leave empty to auto-use WATCHKITTY_STT_CMD / whisper-cli / Windows System.Speech if installed. Android uses the built-in system speech recognizer.",
+                mode,
+                12.0,
+            ),
+            row![
+                muted_text("Endpoint URL", mode, 13.0).width(180),
+                text_input(
+                    "http://127.0.0.1:8080/inference",
+                    &prefs.stt_endpoint_url,
+                )
+                .on_input(Message::SttEndpointChanged)
+                .padding(8)
+                .size(12)
+                .width(Length::Fill),
+            ]
+            .align_y(Alignment::Center),
+            row![
+                muted_text("API key (optional)", mode, 13.0).width(180),
+                text_input("Bearer token (leave empty for local server)", &prefs.stt_api_key)
+                    .on_input(Message::SttApiKeyChanged)
+                    .secure(true)
+                    .padding(8)
+                    .size(12)
+                    .width(Length::Fill),
+            ]
+            .align_y(Alignment::Center),
+            row![
+                muted_text("Model", mode, 13.0).width(180),
+                text_input("whisper-1", &prefs.stt_model)
+                    .on_input(Message::SttModelChanged)
+                    .padding(8)
+                    .size(12)
+                    .width(220),
+                muted_text("Language (optional, e.g. bn, hi, en)", mode, 12.0),
+                text_input("auto", &prefs.stt_language)
+                    .on_input(Message::SttLanguageChanged)
+                    .padding(8)
+                    .size(12)
+                    .width(120),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            button(text("Save transcription settings").size(12))
+                .padding([7, 14])
+                .style(primary_button_style(mode))
+                .on_press(Message::SaveSttSettings),
+        ]
+        .spacing(12),
+    )
+    .padding(18)
+    .width(Length::Fill)
+    .style(card_style(mode));
+
     scrollable(
-        column![header, status_banner, appearance, playback, gestures, sponsorblock, adblock_section]
-            .spacing(18)
-            .padding(24)
-            .width(Length::Fill),
+        column![
+            header,
+            status_banner,
+            appearance,
+            playback,
+            gestures,
+            voice_section,
+            sponsorblock,
+            adblock_section
+        ]
+        .spacing(18)
+        .padding(24)
+        .width(Length::Fill),
     )
     .height(Length::Fill)
     .into()
