@@ -120,6 +120,7 @@ pub struct WatchkittyApp {
     // Thumbnail handles decoded for Iced UI
     thumbnails: HashMap<String, iced::widget::image::Handle>,
     thumbnail_in_flight: HashSet<String>,
+    app_icon: iced::widget::image::Handle,
 
     init_error: Option<String>,
 }
@@ -185,6 +186,9 @@ impl WatchkittyApp {
             .unwrap_or_default();
 
         let downloads_dir_str = ctx.paths.downloads_dir.to_string_lossy().to_string();
+        let app_icon = iced::widget::image::Handle::from_bytes(
+            include_bytes!("../assets/watchkitty-icon.png").to_vec(),
+        );
         let mut app = Self {
             route: Route::Home,
             fullscreen: false,
@@ -250,6 +254,7 @@ impl WatchkittyApp {
             refreshing_filters: false,
             thumbnails: HashMap::new(),
             thumbnail_in_flight: HashSet::new(),
+            app_icon,
             init_error,
         };
 
@@ -428,19 +433,8 @@ impl WatchkittyApp {
                         }
                         ControllerTickAction::PlaybackEnded { video_id: _ } => {
                             if self.prefs.autoplay_next {
-                                if let Some(idx) = self.active_playlist_index {
-                                    if idx + 1 < self.active_playlist_queue.len() {
-                                        let next = self.active_playlist_queue[idx + 1].clone();
-                                        self.active_playlist_index = Some(idx + 1);
-                                        tasks.push(self.start_video(next));
-                                    }
-                                } else if let Some(next) = self
-                                    .current_details
-                                    .as_ref()
-                                    .and_then(|d| d.related_videos.first())
-                                    .cloned()
-                                {
-                                    tasks.push(self.start_video(next));
+                                if let Some(next_task) = self.advance_queue_or_related() {
+                                    tasks.push(next_task);
                                 }
                             }
                         }
@@ -582,11 +576,86 @@ impl WatchkittyApp {
                 }
             }
 
-            // --- Video Playback ---
+            // --- Video Playback & Queue ---
             Message::OpenVideo(summary) => {
+                if let Some(pos) = self
+                    .active_playlist_queue
+                    .iter()
+                    .position(|v| v.id == summary.id)
+                {
+                    self.active_playlist_index = Some(pos);
+                } else {
+                    self.active_playlist_index = None;
+                }
+                self.start_video(summary)
+            }
+            Message::AddToQueue(video) => {
+                if !self.active_playlist_queue.iter().any(|v| v.id == video.id) {
+                    let thumb = video.thumbnail_url.clone();
+                    self.active_playlist_queue.push(video);
+                    self.settings_banner = Some(format!(
+                        "Added to queue ({} videos).",
+                        self.active_playlist_queue.len()
+                    ));
+                    if let Some(u) = thumb {
+                        return self.queue_thumbnail(u);
+                    }
+                }
+                Task::none()
+            }
+            Message::RemoveFromQueue(idx) => {
+                if idx < self.active_playlist_queue.len() {
+                    self.active_playlist_queue.remove(idx);
+                    if let Some(cur) = self.active_playlist_index {
+                        self.active_playlist_index = if cur == idx {
+                            None
+                        } else if cur > idx {
+                            Some(cur - 1)
+                        } else {
+                            Some(cur)
+                        };
+                    }
+                }
+                Task::none()
+            }
+            Message::MoveQueueItem(idx, delta) => {
+                let len = self.active_playlist_queue.len();
+                if idx < len {
+                    let target = idx as isize + delta as isize;
+                    if target >= 0 && (target as usize) < len {
+                        let t = target as usize;
+                        self.active_playlist_queue.swap(idx, t);
+                        if self.active_playlist_index == Some(idx) {
+                            self.active_playlist_index = Some(t);
+                        } else if self.active_playlist_index == Some(t) {
+                            self.active_playlist_index = Some(idx);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::PlayQueueIndex(idx) => {
+                if let Some(v) = self.active_playlist_queue.get(idx).cloned() {
+                    self.active_playlist_index = Some(idx);
+                    return self.start_video(v);
+                }
+                Task::none()
+            }
+            Message::ClearQueue => {
                 self.active_playlist_queue.clear();
                 self.active_playlist_index = None;
-                self.start_video(summary)
+                Task::none()
+            }
+            Message::PlayNextInQueue => self.advance_queue_or_related().unwrap_or_else(Task::none),
+            Message::PlayPrevInQueue => {
+                if let Some(idx) = self.active_playlist_index {
+                    if idx > 0 {
+                        let prev = self.active_playlist_queue[idx - 1].clone();
+                        self.active_playlist_index = Some(idx - 1);
+                        return self.start_video(prev);
+                    }
+                }
+                Task::none()
             }
             Message::VideoDetailsLoaded(vid, res) => {
                 let is_current = self
@@ -1627,6 +1696,8 @@ impl WatchkittyApp {
                 &self.saved_ids,
                 &self.subscribed_ids,
                 self.prefs.show_related_videos,
+                self.prefs.autoplay_next,
+                self.active_playlist_queue.len(),
                 self.prefs.hardware_decoding,
                 self.selected_quality_key.as_deref(),
                 self.selected_audio_key.as_deref(),
@@ -1639,6 +1710,13 @@ impl WatchkittyApp {
                 &self.prefs.gesture_config,
                 self.download_menu_open,
                 self.download_status.as_deref(),
+                &self.thumbnails,
+            ),
+            Route::Queue => channel::view_queue(
+                mode,
+                &self.active_playlist_queue,
+                self.active_playlist_index,
+                self.prefs.autoplay_next,
                 &self.thumbnails,
             ),
             Route::Channel(_) => channel::view_channel(
@@ -1716,6 +1794,10 @@ impl WatchkittyApp {
                             .padding([6, 12])
                             .style(outline_button_style(mode))
                             .on_press(Message::ToggleAudioOnlyMode),
+                            button(text("Next").size(12))
+                                .padding([6, 10])
+                                .style(outline_button_style(mode))
+                                .on_press(Message::PlayNextInQueue),
                             button(text("Open player").size(12))
                                 .padding([6, 12])
                                 .style(outline_button_style(mode))
@@ -1743,7 +1825,8 @@ impl WatchkittyApp {
                 content
             };
 
-        let nav_item = |label: &'static str, target: Route| {
+        let queue_label = format!("Queue ({})", self.active_playlist_queue.len());
+        let nav_item = |label: String, target: Route| {
             let active = std::mem::discriminant(&self.route) == std::mem::discriminant(&target);
             button(text(label).size(13))
                 .padding([9, 14])
@@ -1755,22 +1838,41 @@ impl WatchkittyApp {
         let ad_stats = self.adblock.stats();
         let sidebar = container(
             column![
-                column![
-                    text(APP_NAME).size(19).color(t.accent),
-                    text("Multiplatform client").size(11).color(t.text_muted),
+                row![
+                    container(
+                        iced::widget::image(self.app_icon.clone())
+                            .width(36)
+                            .height(36)
+                            .content_fit(iced::ContentFit::Cover),
+                    )
+                    .style(move |_| container::Style {
+                        border: iced::Border {
+                            color: t.frame,
+                            width: 1.5,
+                            radius: iced::border::Radius::from(6.0),
+                        },
+                        ..Default::default()
+                    }),
+                    column![
+                        text(APP_NAME).size(18).color(t.text_primary),
+                        text("Retro media client").size(11).color(t.accent),
+                    ]
+                    .spacing(1),
                 ]
-                .spacing(2)
-                .padding([4, 8]),
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .padding([4, 6]),
                 Space::new().height(10),
-                nav_item("Home", Route::Home),
-                nav_item("Search", Route::Search),
-                nav_item("Player", Route::Player),
+                nav_item("Home".to_string(), Route::Home),
+                nav_item("Search".to_string(), Route::Search),
+                nav_item("Player".to_string(), Route::Player),
+                nav_item(queue_label, Route::Queue),
                 Space::new().height(8),
                 text("LIBRARY").size(10).color(t.text_muted),
-                nav_item("Watch history", Route::History),
-                nav_item("Saved videos", Route::Saved),
-                nav_item("Subscriptions", Route::Subscriptions),
-                nav_item("Downloads", Route::Downloads),
+                nav_item("Watch history".to_string(), Route::History),
+                nav_item("Saved videos".to_string(), Route::Saved),
+                nav_item("Subscriptions".to_string(), Route::Subscriptions),
+                nav_item("Downloads".to_string(), Route::Downloads),
                 Space::new().height(Length::Fill),
                 container(
                     column![
@@ -1795,7 +1897,7 @@ impl WatchkittyApp {
                 .padding(10)
                 .width(Length::Fill)
                 .style(crate::ui::elevated_style(mode)),
-                nav_item("Settings", Route::Settings),
+                nav_item("Settings".to_string(), Route::Settings),
                 button(
                     text(if mode == ThemeMode::Dark {
                         "Switch to Light"
@@ -1833,6 +1935,29 @@ impl WatchkittyApp {
         .height(Length::Fill)
         .align_y(Alignment::Start)
         .into()
+    }
+
+    fn advance_queue_or_related(&mut self) -> Option<Task<Message>> {
+        if let Some(idx) = self.active_playlist_index {
+            if idx + 1 < self.active_playlist_queue.len() {
+                let next = self.active_playlist_queue[idx + 1].clone();
+                self.active_playlist_index = Some(idx + 1);
+                return Some(self.start_video(next));
+            }
+        } else if !self.active_playlist_queue.is_empty() {
+            let next = self.active_playlist_queue[0].clone();
+            self.active_playlist_index = Some(0);
+            return Some(self.start_video(next));
+        }
+        if let Some(next) = self
+            .current_details
+            .as_ref()
+            .and_then(|d| d.related_videos.first())
+            .cloned()
+        {
+            return Some(self.start_video(next));
+        }
+        None
     }
 
     fn handle_shortcut(&mut self, key: Key, _modifiers: keyboard::Modifiers) -> Task<Message> {

@@ -279,6 +279,10 @@ pub fn view<'a>(
                                     .padding([6, 14])
                                     .style(outline_button_style(mode))
                                     .on_press(Message::ToggleSaveVideo(v.clone())),
+                                button(text("+ Queue").size(12))
+                                    .padding([6, 12])
+                                    .style(outline_button_style(mode))
+                                    .on_press(Message::AddToQueue(v.clone())),
                             ]
                             .spacing(8),
                         ]

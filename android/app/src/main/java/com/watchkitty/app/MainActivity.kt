@@ -69,7 +69,7 @@ class MainActivity : Activity() {
             uiHandler.post {
                 if (initRes.isFailure) {
                     statusText.text = "Core init failed: ${initRes.exceptionOrNull()?.message}"
-                    statusText.setTextColor(Color.parseColor("#E55959"))
+                    statusText.setTextColor(Color.parseColor("#C9523F"))
                 } else {
                     coreReady = true
                     val prefs = WatchkittyCore.loadPreferences().getOrNull()
@@ -106,6 +106,7 @@ class MainActivity : Activity() {
             "saved" -> renderSaved()
             "subs" -> renderSubscriptions()
             "downloads" -> renderDownloads()
+            "queue" -> renderQueue()
         }
     }
 
@@ -116,26 +117,31 @@ class MainActivity : Activity() {
         val pad = if (isTv) dp(28) else dp(12)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0E1116"))
+            setBackgroundColor(Color.parseColor("#151B19"))
             setPadding(pad, if (isTv) dp(20) else dp(10), pad, dp(10))
         }
 
-        // Top bar: Title + Search + Settings
+        // Top bar: Kitty icon + Title + Search + Mic + Settings
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+        }
+        val logoIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setPadding(0, 0, dp(8), 0)
         }
         val title = TextView(this).apply {
             text = "Watchkitty"
             textSize = if (isTv) 26f else 20f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#2DBAA8"))
-            setPadding(0, 0, dp(12), 0)
+            setTextColor(Color.parseColor("#7CBBB3"))
+            setPadding(0, 0, dp(10), 0)
         }
         searchInput = EditText(this).apply {
             hint = "Search videos, channels, playlists…"
-            setHintTextColor(Color.parseColor("#7A889C"))
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setHintTextColor(Color.parseColor("#8F9E96"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             setBackgroundResource(R.drawable.focus_card_bg)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             textSize = if (isTv) 16f else 14f
@@ -155,6 +161,7 @@ class MainActivity : Activity() {
         val settingsBtn = styledButton("Settings") {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
+        header.addView(logoIcon, LinearLayout.LayoutParams(if (isTv) dp(42) else dp(32), if (isTv) dp(42) else dp(32)))
         header.addView(title)
         header.addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(spacerW(dp(6)))
@@ -176,6 +183,7 @@ class MainActivity : Activity() {
             "History" to { activeTab = "history"; renderHistory() },
             "Saved" to { activeTab = "saved"; renderSaved() },
             "Subscriptions" to { activeTab = "subs"; renderSubscriptions() },
+            "Queue" to { activeTab = "queue"; renderQueue() },
             "Downloads" to { activeTab = "downloads"; renderDownloads() }
         )
         for ((label, action) in tabs) {
@@ -187,7 +195,7 @@ class MainActivity : Activity() {
 
         statusText = TextView(this).apply {
             textSize = if (isTv) 13f else 11f
-            setTextColor(Color.parseColor("#7A889C"))
+            setTextColor(Color.parseColor("#8F9E96"))
             setPadding(0, 0, 0, dp(8))
         }
         root.addView(statusText)
@@ -229,13 +237,13 @@ class MainActivity : Activity() {
         miniTitle = TextView(this).apply {
             textSize = if (isTv) 15f else 13f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         miniSub = TextView(this).apply {
             textSize = 11f
-            setTextColor(Color.parseColor("#2DBAA8"))
+            setTextColor(Color.parseColor("#7CBBB3"))
             maxLines = 1
         }
         infoCol.addView(miniTitle)
@@ -292,7 +300,7 @@ class MainActivity : Activity() {
             text = label
             isAllCaps = false
             textSize = if (isTv) 15f else 13f
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             setBackgroundResource(R.drawable.focus_btn_bg)
             setPadding(dp(12), dp(7), dp(12), dp(7))
             isFocusable = true
@@ -312,7 +320,7 @@ class MainActivity : Activity() {
         text = textStr
         textSize = if (isTv) 20f else 16f
         setTypeface(null, Typeface.BOLD)
-        setTextColor(Color.parseColor("#ECF1F7"))
+        setTextColor(Color.parseColor("#EFE7D8"))
         setPadding(0, dp(10), 0, dp(8))
     }
 
@@ -539,20 +547,20 @@ class MainActivity : Activity() {
             text = d.optString("title", "Download")
             textSize = if (isTv) 16f else 14f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         })
         info.addView(TextView(this).apply {
             text = "$modeLabel · $status · $mb"
             textSize = 12f
-            setTextColor(if (status == "failed") Color.parseColor("#E55959") else Color.parseColor("#2DBAA8"))
+            setTextColor(if (status == "failed") Color.parseColor("#C9523F") else Color.parseColor("#7CBBB3"))
         })
         if (filePath.isNotEmpty()) {
             info.addView(TextView(this).apply {
                 text = filePath
                 textSize = 11f
-                setTextColor(Color.parseColor("#7A889C"))
+                setTextColor(Color.parseColor("#8F9E96"))
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.MIDDLE
             })
@@ -561,7 +569,7 @@ class MainActivity : Activity() {
             info.addView(TextView(this).apply {
                 text = err
                 textSize = 11f
-                setTextColor(Color.parseColor("#E55959"))
+                setTextColor(Color.parseColor("#C9523F"))
             })
         }
 
@@ -593,7 +601,7 @@ class MainActivity : Activity() {
         val th = if (isTv) dp(108) else dp(76)
         val thumb = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setBackgroundColor(Color.parseColor("#1E242E"))
+            setBackgroundColor(Color.parseColor("#293430"))
         }
         val thumbUrl = video.optString("thumbnail_url", "")
         if (thumbUrl.isNotEmpty()) {
@@ -610,7 +618,7 @@ class MainActivity : Activity() {
             text = video.optString("title", "Untitled")
             textSize = if (isTv) 17f else 14f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -624,7 +632,7 @@ class MainActivity : Activity() {
         val metaTv = TextView(this).apply {
             text = metaParts.joinToString(" · ")
             textSize = if (isTv) 13f else 12f
-            setTextColor(Color.parseColor("#ADBACC"))
+            setTextColor(Color.parseColor("#C3B8A4"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -635,11 +643,84 @@ class MainActivity : Activity() {
             info.addView(TextView(this).apply {
                 text = extraTag
                 textSize = 11f
-                setTextColor(Color.parseColor("#2DBAA8"))
+                setTextColor(Color.parseColor("#7CBBB3"))
             })
         }
         row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(spacerW(dp(6)))
+        val qBtn = styledButton("+Q") {
+            val count = PlayerHolder.addToQueue(video)
+            Toast.makeText(this, "Added to queue ($count)", Toast.LENGTH_SHORT).show()
+        }
+        row.addView(qBtn)
         return row
+    }
+
+    private fun renderQueue() {
+        contentContainer.removeAllViews()
+        contentContainer.addView(sectionHeader("Playback Queue (${PlayerHolder.queue.size})"))
+        val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val apBtn = styledButton(if (PlayerHolder.autoplayEnabled) "Autoplay: ON" else "Autoplay: OFF") {
+            PlayerHolder.autoplayEnabled = !PlayerHolder.autoplayEnabled
+            WatchkittyCore.executor.execute {
+                val p = WatchkittyCore.loadPreferences().getOrNull() ?: JSONObject()
+                p.put("autoplay_next", PlayerHolder.autoplayEnabled)
+                WatchkittyCore.savePreferences(p)
+            }
+            renderQueue()
+        }
+        val clearBtn = styledButton("Clear queue") {
+            PlayerHolder.queue.clear()
+            PlayerHolder.queueIndex = -1
+            renderQueue()
+        }
+        topRow.addView(apBtn)
+        topRow.addView(spacerW(dp(8)))
+        topRow.addView(clearBtn)
+        contentContainer.addView(topRow)
+        contentContainer.addView(spacerH(dp(10)))
+
+        if (PlayerHolder.queue.isEmpty()) {
+            contentContainer.addView(mutedLabel("Queue is empty. Tap +Q on any video to line it up next."))
+            return
+        }
+        for (i in PlayerHolder.queue.indices) {
+            val v = PlayerHolder.queue[i]
+            val isNow = i == PlayerHolder.queueIndex
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.focus_card_bg)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            }
+            val info = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                isFocusable = true
+                isClickable = true
+                setOnClickListener {
+                    PlayerHolder.queueIndex = i
+                    openPlayer(v)
+                }
+            }
+            info.addView(TextView(this).apply {
+                text = (if (isNow) "â–¶ " else "${i + 1}. ") + v.optString("title", "Video")
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (isNow) Color.parseColor("#7CBBB3") else Color.parseColor("#EFE7D8"))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            info.addView(mutedLabel(v.optString("channel_name", "")))
+            card.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            card.addView(spacerW(dp(4)))
+            card.addView(styledButton("â†‘") { PlayerHolder.moveItem(i, -1); renderQueue() })
+            card.addView(spacerW(dp(4)))
+            card.addView(styledButton("â†“") { PlayerHolder.moveItem(i, 1); renderQueue() })
+            card.addView(spacerW(dp(4)))
+            card.addView(styledButton("X") { PlayerHolder.removeAt(i); renderQueue() })
+            contentContainer.addView(card)
+            contentContainer.addView(spacerH(dp(8)))
+        }
     }
 
     private fun channelCard(ch: JSONObject): View {
@@ -658,7 +739,7 @@ class MainActivity : Activity() {
             text = ch.optString("name", "Channel")
             textSize = if (isTv) 18f else 15f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
         })
         val sub = ch.optString("subscriber_count_text", "")
         if (sub.isNotEmpty() && sub != "null") {
@@ -683,7 +764,7 @@ class MainActivity : Activity() {
             text = "[Playlist] ${pl.optString("title", "Playlist")}"
             textSize = if (isTv) 17f else 14f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#2DBAA8"))
+            setTextColor(Color.parseColor("#7CBBB3"))
         })
         val count = pl.optString("video_count_text", "")
         if (count.isNotEmpty() && count != "null") card.addView(mutedLabel(count))
@@ -693,7 +774,7 @@ class MainActivity : Activity() {
     private fun mutedLabel(msg: String): TextView = TextView(this).apply {
         text = msg
         textSize = if (isTv) 14f else 12f
-        setTextColor(Color.parseColor("#ADBACC"))
+        setTextColor(Color.parseColor("#C3B8A4"))
         setPadding(0, dp(4), 0, dp(4))
     }
 

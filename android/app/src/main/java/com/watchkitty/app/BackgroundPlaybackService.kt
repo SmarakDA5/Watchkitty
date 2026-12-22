@@ -22,6 +22,56 @@ object PlayerHolder {
     var currentVideoJson: JSONObject? = null
     var audioOnlyMode: Boolean = false
     var backgroundPlayEnabled: Boolean = true
+    var autoplayEnabled: Boolean = true
+    val queue: MutableList<JSONObject> = mutableListOf()
+    var queueIndex: Int = -1
+
+    fun addToQueue(video: JSONObject): Int {
+        val id = video.optString("id", "")
+        if (id.isNotEmpty() && queue.none { it.optString("id") == id }) {
+            queue.add(video)
+        }
+        return queue.size
+    }
+
+    fun nextInQueue(): JSONObject? {
+        if (queue.isEmpty()) return null
+        val nextIdx = if (queueIndex in queue.indices) queueIndex + 1 else 0
+        if (nextIdx >= queue.size) return null
+        queueIndex = nextIdx
+        return queue[nextIdx]
+    }
+
+    fun prevInQueue(): JSONObject? {
+        if (queueIndex > 0 && queueIndex - 1 in queue.indices) {
+            queueIndex -= 1
+            return queue[queueIndex]
+        }
+        return null
+    }
+
+    fun removeAt(idx: Int) {
+        if (idx !in queue.indices) return
+        queue.removeAt(idx)
+        queueIndex = when {
+            queueIndex == idx -> -1
+            queueIndex > idx -> queueIndex - 1
+            else -> queueIndex
+        }
+    }
+
+    fun moveItem(idx: Int, delta: Int) {
+        val target = idx + delta
+        if (idx !in queue.indices || target !in queue.indices) return
+        val tmp = queue[idx]
+        queue[idx] = queue[target]
+        queue[target] = tmp
+        queueIndex = when (queueIndex) {
+            idx -> target
+            target -> idx
+            else -> queueIndex
+        }
+    }
 
     fun getOrCreate(context: Context): ExoPlayer {
         val existing = player

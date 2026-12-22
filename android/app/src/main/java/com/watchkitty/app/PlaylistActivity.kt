@@ -21,7 +21,7 @@ class PlaylistActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val pid = intent.getStringExtra("playlist_id") ?: ""
-        val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0E1116")) }
+        val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#151B19")) }
         body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = (16 * resources.displayMetrics.density).toInt()
@@ -31,7 +31,7 @@ class PlaylistActivity : Activity() {
         setContentView(scroll)
         body.addView(TextView(this).apply {
             text = "Loading playlist…"
-            setTextColor(Color.parseColor("#ADBACC"))
+            setTextColor(Color.parseColor("#C3B8A4"))
         })
 
         WatchkittyCore.executor.execute {
@@ -43,7 +43,7 @@ class PlaylistActivity : Activity() {
                     .onFailure { err ->
                         body.addView(TextView(this).apply {
                             text = "Playlist load failed: ${err.message}"
-                            setTextColor(Color.parseColor("#E55959"))
+                            setTextColor(Color.parseColor("#C9523F"))
                         })
                     }
             }
@@ -57,12 +57,12 @@ class PlaylistActivity : Activity() {
             text = pl.optString("title", "Playlist")
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
         })
         val videos = pl.optJSONArray("videos") ?: JSONArray()
         body.addView(TextView(this).apply {
             text = "${videos.length()} videos"
-            setTextColor(Color.parseColor("#ADBACC"))
+            setTextColor(Color.parseColor("#C3B8A4"))
             setPadding(0, dp(4), 0, dp(12))
         })
         for (i in 0 until videos.length()) {
@@ -79,12 +79,12 @@ class PlaylistActivity : Activity() {
             }
             card.addView(TextView(this).apply {
                 text = "${i + 1}. ${v.optString("title")}"
-                setTextColor(Color.parseColor("#ECF1F7"))
+                setTextColor(Color.parseColor("#EFE7D8"))
                 textSize = 14f
             })
             card.addView(TextView(this).apply {
                 text = v.optString("channel_name", "")
-                setTextColor(Color.parseColor("#ADBACC"))
+                setTextColor(Color.parseColor("#C3B8A4"))
                 textSize = 12f
             })
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)

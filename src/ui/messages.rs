@@ -12,6 +12,7 @@ pub enum Route {
     Home,
     Search,
     Player,
+    Queue,
     Channel(String),
     Playlist(String),
     History,
@@ -112,6 +113,15 @@ pub enum Message {
     SubmitCategorySelected(SponsorCategory),
     SubmitSegment,
     SubmitSegmentResult(Result<String, String>),
+
+    // Queue & Autoplay
+    AddToQueue(VideoSummary),
+    RemoveFromQueue(usize),
+    MoveQueueItem(usize, i32),
+    PlayQueueIndex(usize),
+    ClearQueue,
+    PlayNextInQueue,
+    PlayPrevInQueue,
 
     // Channels & Playlists
     OpenChannel(String),

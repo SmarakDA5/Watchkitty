@@ -10,7 +10,9 @@ use iced::border::Radius;
 use iced::widget::{button, container, text, Container, Text};
 use iced::{Border, Color, Element, Theme};
 
-/// Clean, original palette (Slate + Teal/Amber accents) intentionally distinct from YouTube's red/black clone.
+/// Retro Watchkitty palette sampled directly from the Kitty app icon:
+/// terracotta frame (#AB503E), mint-sage screen (#7CBBB3 / #64AC94),
+/// charcoal-pine silhouette (#151B19 / #293430), cream dot (#C3B8A4 / #EFE7D8), espresso ink (#4C2C1D).
 #[derive(Debug, Clone, Copy)]
 pub struct PaletteTokens {
     pub bg: Color,
@@ -24,6 +26,7 @@ pub struct PaletteTokens {
     pub accent: Color,
     pub accent_hover: Color,
     pub accent_text: Color,
+    pub frame: Color,
     pub danger: Color,
     pub success: Color,
     pub warning: Color,
@@ -33,36 +36,38 @@ impl PaletteTokens {
     pub fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Dark => Self {
-                bg: Color::from_rgb(0.055, 0.067, 0.086),              // #0E1116 deep slate
-                surface: Color::from_rgb(0.086, 0.106, 0.133),         // #161B22
-                surface_elevated: Color::from_rgb(0.118, 0.141, 0.18), // #1E242E
-                surface_hover: Color::from_rgb(0.153, 0.184, 0.235),   // #272F3C
-                border: Color::from_rgb(0.188, 0.224, 0.278),          // #303947
-                text_primary: Color::from_rgb(0.925, 0.945, 0.969),    // #ECF1F7
-                text_secondary: Color::from_rgb(0.678, 0.729, 0.796),  // #ADBACC
-                text_muted: Color::from_rgb(0.478, 0.533, 0.612),      // #7A889C
-                accent: Color::from_rgb(0.176, 0.729, 0.659),          // #2DBAA8 crisp teal
-                accent_hover: Color::from_rgb(0.243, 0.808, 0.737),
-                accent_text: Color::from_rgb(0.04, 0.09, 0.09),
-                danger: Color::from_rgb(0.898, 0.349, 0.349),
-                success: Color::from_rgb(0.255, 0.776, 0.49),
-                warning: Color::from_rgb(0.945, 0.722, 0.243),
+                bg: Color::from_rgb(0.082, 0.106, 0.098),               // #151B19 deep warm charcoal-pine
+                surface: Color::from_rgb(0.118, 0.149, 0.137),          // #1E2623 dark sage-slate
+                surface_elevated: Color::from_rgb(0.161, 0.204, 0.188), // #293430 cat-shadow card
+                surface_hover: Color::from_rgb(0.208, 0.263, 0.243),    // #35433E
+                border: Color::from_rgb(0.369, 0.220, 0.180),           // #5E382E muted terracotta
+                text_primary: Color::from_rgb(0.937, 0.906, 0.847),     // #EFE7D8 warm cream parchment
+                text_secondary: Color::from_rgb(0.765, 0.722, 0.643),   // #C3B8A4 icon cream dot
+                text_muted: Color::from_rgb(0.561, 0.620, 0.588),       // #8F9E96 muted sage
+                accent: Color::from_rgb(0.486, 0.733, 0.702),           // #7CBBB3 icon mint-sage
+                accent_hover: Color::from_rgb(0.392, 0.675, 0.580),     // #64AC94 deeper mint
+                accent_text: Color::from_rgb(0.082, 0.106, 0.098),      // #151B19
+                frame: Color::from_rgb(0.671, 0.314, 0.243),            // #AB503E icon terracotta
+                danger: Color::from_rgb(0.788, 0.322, 0.247),           // #C9523F retro rust-red
+                success: Color::from_rgb(0.392, 0.675, 0.580),          // #64AC94 icon mint-green
+                warning: Color::from_rgb(0.851, 0.627, 0.357),          // #D9A05B retro ochre
             },
             ThemeMode::Light => Self {
-                bg: Color::from_rgb(0.961, 0.969, 0.980),              // #F5F7FA crisp paper
-                surface: Color::from_rgb(1.0, 1.0, 1.0),               // #FFFFFF
-                surface_elevated: Color::from_rgb(0.933, 0.949, 0.969),// #EEF2F7
-                surface_hover: Color::from_rgb(0.894, 0.918, 0.949),
-                border: Color::from_rgb(0.824, 0.855, 0.898),          // #D2DAE5
-                text_primary: Color::from_rgb(0.094, 0.118, 0.153),    // #181E27
-                text_secondary: Color::from_rgb(0.322, 0.376, 0.451),
-                text_muted: Color::from_rgb(0.475, 0.525, 0.600),
-                accent: Color::from_rgb(0.067, 0.545, 0.490),          // #118B7D deep teal
-                accent_hover: Color::from_rgb(0.090, 0.635, 0.573),
-                accent_text: Color::WHITE,
-                danger: Color::from_rgb(0.824, 0.220, 0.220),
-                success: Color::from_rgb(0.118, 0.616, 0.349),
-                warning: Color::from_rgb(0.812, 0.553, 0.055),
+                bg: Color::from_rgb(0.929, 0.898, 0.835),               // #EDE5D5 warm vintage paper
+                surface: Color::from_rgb(0.969, 0.945, 0.898),          // #F7F1E5 cream card
+                surface_elevated: Color::from_rgb(0.886, 0.843, 0.765), // #E2D7C3 cream dot tint
+                surface_hover: Color::from_rgb(0.839, 0.788, 0.690),    // #D6C9B0
+                border: Color::from_rgb(0.671, 0.314, 0.243),           // #AB503E icon terracotta
+                text_primary: Color::from_rgb(0.169, 0.114, 0.086),     // #2B1D16 espresso ink
+                text_secondary: Color::from_rgb(0.298, 0.173, 0.114),   // #4C2C1D icon "Kitty" ink
+                text_muted: Color::from_rgb(0.431, 0.353, 0.306),       // #6E5A4E warm sepia
+                accent: Color::from_rgb(0.671, 0.314, 0.243),           // #AB503E icon terracotta
+                accent_hover: Color::from_rgb(0.557, 0.243, 0.180),     // #8E3E2E
+                accent_text: Color::from_rgb(0.969, 0.945, 0.898),      // #F7F1E5
+                frame: Color::from_rgb(0.671, 0.314, 0.243),            // #AB503E
+                danger: Color::from_rgb(0.659, 0.196, 0.149),           // #A83226
+                success: Color::from_rgb(0.231, 0.478, 0.412),          // #3B7A69
+                warning: Color::from_rgb(0.722, 0.471, 0.165),          // #B8782A
             },
         }
     }
@@ -193,9 +198,9 @@ pub fn nav_button_style(
             background: Some(bg.into()),
             text_color: if active { t.accent } else { t.text_primary },
             border: Border {
-                color: if active { t.accent } else { Color::TRANSPARENT },
-                width: if active { 1.0 } else { 0.0 },
-                radius: Radius::from(8.0),
+                color: if active { t.frame } else { Color::TRANSPARENT },
+                width: if active { 1.5 } else { 0.0 },
+                radius: Radius::from(6.0),
             },
             ..Default::default()
         }

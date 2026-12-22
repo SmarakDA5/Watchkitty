@@ -40,7 +40,7 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0E1116")) }
+        val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#151B19")) }
         body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = (16 * resources.displayMetrics.density).toInt()
@@ -72,7 +72,7 @@ class SettingsActivity : Activity() {
         body.addView(section("Playback"))
         body.addView(CheckBox(this).apply {
             text = "Background play (keep playing with screen off / other apps)"
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             isChecked = prefs.optBoolean("background_play", true)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
@@ -83,7 +83,7 @@ class SettingsActivity : Activity() {
         })
         body.addView(CheckBox(this).apply {
             text = "Default to Audio-only mode (never fetch video stream to save data)"
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             isChecked = prefs.optBoolean("audio_only_mode", false)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
@@ -160,7 +160,7 @@ class SettingsActivity : Activity() {
         body.addView(section("SponsorBlock"))
         body.addView(CheckBox(this).apply {
             text = "Enable SponsorBlock"
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             isChecked = prefs.optBoolean("sponsorblock_enabled", true)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
@@ -170,7 +170,7 @@ class SettingsActivity : Activity() {
         })
         body.addView(CheckBox(this).apply {
             text = "Auto-skip enabled categories"
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             isChecked = prefs.optBoolean("sponsorblock_auto_skip", true)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
@@ -185,13 +185,13 @@ class SettingsActivity : Activity() {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val cbEn = CheckBox(this).apply {
                 text = label
-                setTextColor(Color.parseColor("#ECF1F7"))
+                setTextColor(Color.parseColor("#EFE7D8"))
                 isChecked = catObj?.optBoolean("enabled", true) ?: true
                 isFocusable = true
             }
             val cbAuto = CheckBox(this).apply {
                 text = "Auto-skip"
-                setTextColor(Color.parseColor("#ADBACC"))
+                setTextColor(Color.parseColor("#C3B8A4"))
                 isChecked = catObj?.optBoolean("auto_skip", true) ?: true
                 isFocusable = true
             }
@@ -211,18 +211,18 @@ class SettingsActivity : Activity() {
         body.addView(section("Ad & Privacy Filtering (adblock-rust)"))
         body.addView(TextView(this).apply {
             text = "Note: Network filtering blocks ad servers and trackers (EasyList/EasyPrivacy/custom rules), not ads embedded inside video streams. Use SponsorBlock to skip creator-embedded segments."
-            setTextColor(Color.parseColor("#F1B83E"))
+            setTextColor(Color.parseColor("#D9A05B"))
             textSize = 12f
             setPadding(0, dp(4), 0, dp(8))
         })
         body.addView(TextView(this).apply {
             text = "Loaded: ${stats.optInt("loaded_lists")} lists · ${stats.optInt("loaded_rules")} rules · Blocked: ${stats.optLong("blocked_requests")}"
-            setTextColor(Color.parseColor("#2DBAA8"))
+            setTextColor(Color.parseColor("#7CBBB3"))
             textSize = 12f
         })
         body.addView(CheckBox(this).apply {
             text = "Enable network filtering"
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             isChecked = prefs.optBoolean("adblock_enabled", true)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
@@ -239,7 +239,7 @@ class SettingsActivity : Activity() {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val cb = CheckBox(this).apply {
                 text = "$name (${l.optInt("rule_count")} rules)"
-                setTextColor(Color.parseColor("#ECF1F7"))
+                setTextColor(Color.parseColor("#EFE7D8"))
                 isChecked = l.optBoolean("enabled", true)
                 isFocusable = true
                 setOnCheckedChangeListener { _, checked ->
@@ -274,12 +274,12 @@ class SettingsActivity : Activity() {
         val nameInput = EditText(this).apply {
             hint = "List name"
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#7A889C"))
+            setHintTextColor(Color.parseColor("#8F9E96"))
         }
         val urlInput = EditText(this).apply {
             hint = "https://example.com/list.txt"
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#7A889C"))
+            setHintTextColor(Color.parseColor("#8F9E96"))
         }
         val addBtn = Button(this).apply {
             text = "Add subscription"
@@ -311,7 +311,7 @@ class SettingsActivity : Activity() {
         row.addView(
             TextView(this).apply {
                 text = label
-                setTextColor(Color.parseColor("#ADBACC"))
+                setTextColor(Color.parseColor("#C3B8A4"))
                 textSize = 13f
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -333,7 +333,7 @@ class SettingsActivity : Activity() {
         text = s
         textSize = 22f
         setTypeface(null, Typeface.BOLD)
-        setTextColor(Color.parseColor("#2DBAA8"))
+        setTextColor(Color.parseColor("#7CBBB3"))
         setPadding(0, 0, 0, dp(8))
     }
 
@@ -341,7 +341,7 @@ class SettingsActivity : Activity() {
         text = s
         textSize = 16f
         setTypeface(null, Typeface.BOLD)
-        setTextColor(Color.parseColor("#ECF1F7"))
+        setTextColor(Color.parseColor("#EFE7D8"))
         setPadding(0, dp(16), 0, dp(6))
     }
 }

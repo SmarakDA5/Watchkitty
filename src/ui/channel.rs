@@ -24,7 +24,7 @@ pub fn view_channel<'a>(
     let t = PaletteTokens::for_mode(mode);
 
     if loading {
-        return container(text("Loading channel…").size(14).color(t.text_secondary))
+        return container(text("Loading channelÃ¢â‚¬Â¦").size(14).color(t.text_secondary))
             .padding(24)
             .into();
     }
@@ -197,7 +197,7 @@ pub fn view_playlist<'a>(
     let t = PaletteTokens::for_mode(mode);
 
     if loading {
-        return container(text("Loading playlist…").size(14).color(t.text_secondary))
+        return container(text("Loading playlistÃ¢â‚¬Â¦").size(14).color(t.text_secondary))
             .padding(24)
             .into();
     }
@@ -381,6 +381,10 @@ pub fn view_history<'a>(
                         ]
                         .spacing(4)
                         .width(Length::Fill),
+                        button(text("+ Queue").size(12))
+                            .padding([6, 12])
+                            .style(outline_button_style(mode))
+                            .on_press(Message::AddToQueue(summary)),
                         button(text("Remove").size(12))
                             .padding([6, 12])
                             .style(outline_button_style(mode))
@@ -566,19 +570,6 @@ pub fn view_subscriptions<'a>(
         .into()
 }
 
-fn tab_btn<'a>(
-    label: &'static str,
-    target: ChannelTab,
-    current: ChannelTab,
-    mode: ThemeMode,
-) -> Element<'a, Message> {
-    button(text(label).size(12))
-        .padding([7, 16])
-        .style(toggle_button_style(mode, target == current))
-        .on_press(Message::SetChannelTab(target))
-        .into()
-}
-
 pub fn view_downloads<'a>(
     mode: ThemeMode,
     downloads: &'a [DownloadEntry],
@@ -609,13 +600,13 @@ pub fn view_downloads<'a>(
             let size_mb = d.bytes_downloaded as f64 / (1024.0 * 1024.0);
             let meta = match d.total_bytes {
                 Some(tot) if tot > 0 => format!(
-                    "{} · {:.1} / {:.1} MB · {}",
+                    "{} Ã‚Â· {:.1} / {:.1} MB Ã‚Â· {}",
                     d.mode.label(),
                     size_mb,
                     tot as f64 / (1024.0 * 1024.0),
                     d.status
                 ),
-                _ => format!("{} · {:.1} MB · {}", d.mode.label(), size_mb, d.status),
+                _ => format!("{} Ã‚Â· {:.1} MB Ã‚Â· {}", d.mode.label(), size_mb, d.status),
             };
             let mut info = column![
                 text(truncate_text(&d.title, 76)).size(14).color(t.text_primary),
@@ -654,3 +645,146 @@ pub fn view_downloads<'a>(
         .height(Length::Fill)
         .into()
 }
+
+#[allow(clippy::too_many_arguments)]
+pub fn view_queue<'a>(
+    mode: ThemeMode,
+    queue: &'a [VideoSummary],
+    current_index: Option<usize>,
+    autoplay_next: bool,
+    thumbnails: &'a HashMap<String, iced::widget::image::Handle>,
+) -> Element<'a, Message> {
+    let t = PaletteTokens::for_mode(mode);
+
+    let header = row![
+        column![
+            text(format!("Playback Queue ({})", queue.len()))
+                .size(24)
+                .color(t.text_primary),
+            muted_text(
+                "Add videos with '+ Queue' from Search, History, Playlists, or Related.",
+                mode,
+                13.0
+            ),
+        ]
+        .spacing(4)
+        .width(Length::Fill),
+        button(text(if autoplay_next {
+            "Autoplay: ON"
+        } else {
+            "Autoplay: OFF"
+        })
+        .size(12))
+        .padding([7, 14])
+        .style(toggle_button_style(mode, autoplay_next))
+        .on_press(Message::ToggleAutoplayNext(!autoplay_next)),
+        button(text("Clear queue").size(12))
+            .padding([7, 14])
+            .style(danger_button_style(mode))
+            .on_press(Message::ClearQueue),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    let mut list = column![].spacing(10);
+    if queue.is_empty() {
+        list = list.push(
+            container(muted_text(
+                "Your queue is empty. Click '+ Queue' on any video to line it up next.",
+                mode,
+                14.0,
+            ))
+            .padding(24)
+            .width(Length::Fill)
+            .style(card_style(mode)),
+        );
+    } else {
+        for (idx, v) in queue.iter().enumerate() {
+            let is_now = current_index == Some(idx);
+            let thumb = v
+                .thumbnail_url
+                .as_ref()
+                .and_then(|u| thumbnails.get(u))
+                .cloned();
+            let dur = v.formatted_duration();
+            list = list.push(
+                container(
+                    row![
+                        text(if is_now { "Ã¢â€“Â¶".to_string() } else { format!("{:>2}", idx + 1) })
+                            .size(13)
+                            .color(if is_now { t.accent } else { t.text_muted })
+                            .width(28),
+                        button(thumbnail_box(thumb, &dur, 128.0, 72.0, mode))
+                            .padding(0)
+                            .style(ghost_button_style(mode))
+                            .on_press(Message::PlayQueueIndex(idx)),
+                        column![
+                            button(
+                                text(truncate_text(&v.title, 70))
+                                    .size(14)
+                                    .color(if is_now { t.accent } else { t.text_primary })
+                            )
+                            .padding(0)
+                            .style(ghost_button_style(mode))
+                            .on_press(Message::PlayQueueIndex(idx)),
+                            muted_text(&v.channel_name, mode, 12.0),
+                        ]
+                        .spacing(3)
+                        .width(Length::Fill),
+                        button(text("Ã¢â€ â€˜").size(12))
+                            .padding([5, 9])
+                            .style(outline_button_style(mode))
+                            .on_press(Message::MoveQueueItem(idx, -1)),
+                        button(text("Ã¢â€ â€œ").size(12))
+                            .padding([5, 9])
+                            .style(outline_button_style(mode))
+                            .on_press(Message::MoveQueueItem(idx, 1)),
+                        button(text("Remove").size(12))
+                            .padding([5, 10])
+                            .style(outline_button_style(mode))
+                            .on_press(Message::RemoveFromQueue(idx)),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(
+                        if is_now {
+                            t.surface_elevated
+                        } else {
+                            t.surface
+                        }
+                        .into(),
+                    ),
+                    border: iced::Border {
+                        color: if is_now { t.frame } else { t.border },
+                        width: if is_now { 1.5 } else { 1.0 },
+                        radius: iced::border::Radius::from(10.0),
+                    },
+                    text_color: Some(t.text_primary),
+                    ..Default::default()
+                }),
+            );
+        }
+    }
+
+    scrollable(column![header, list].spacing(18).padding(24))
+        .height(Length::Fill)
+        .into()
+}
+
+fn tab_btn<'a>(
+    label: &'static str,
+    target: ChannelTab,
+    current: ChannelTab,
+    mode: ThemeMode,
+) -> Element<'a, Message> {
+    button(text(label).size(12))
+        .padding([7, 16])
+        .style(toggle_button_style(mode, target == current))
+        .on_press(Message::SetChannelTab(target))
+        .into()
+}
+

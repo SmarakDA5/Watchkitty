@@ -69,6 +69,14 @@ fn main() -> iced::Result {
 
     let startup_cell = std::sync::Mutex::new(Some(startup));
 
+    let icon = image::load_from_memory(include_bytes!("../assets/watchkitty-icon.png"))
+        .ok()
+        .and_then(|img| {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            iced::window::icon::from_rgba(rgba.into_raw(), w, h).ok()
+        });
+
     let res = iced::application(
         move || {
             let ctx = startup_cell
@@ -88,6 +96,7 @@ fn main() -> iced::Result {
         size: Size::new(1360.0, 820.0),
         min_size: Some(Size::new(960.0, 600.0)),
         position: iced::window::Position::Centered,
+        icon,
         ..Default::default()
     })
     .run();

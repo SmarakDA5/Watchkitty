@@ -558,6 +558,8 @@ pub fn view<'a>(
     saved_ids: &'a HashSet<String>,
     subscribed_ids: &'a HashSet<String>,
     show_related: bool,
+    autoplay_next: bool,
+    queue_len: usize,
     hwdec_enabled: bool,
     selected_quality_key: Option<&'a str>,
     selected_audio_key: Option<&'a str>,
@@ -755,10 +757,18 @@ pub fn view<'a>(
     };
 
     let controls_top = row![
+        button(text("Prev").size(12))
+            .padding([7, 10])
+            .style(outline_button_style(mode))
+            .on_press(Message::PlayPrevInQueue),
         button(text(play_label).size(13))
             .padding([7, 16])
             .style(primary_button_style(mode))
             .on_press(Message::TogglePause),
+        button(text("Next").size(12))
+            .padding([7, 10])
+            .style(outline_button_style(mode))
+            .on_press(Message::PlayNextInQueue),
         button(text("-10s").size(12))
             .padding([7, 10])
             .style(outline_button_style(mode))
@@ -863,6 +873,25 @@ pub fn view<'a>(
                 .on_press(Message::SkipNextSegment),
         );
     }
+
+    controls_bottom = controls_bottom.push(
+        button(text(if autoplay_next {
+            "Autoplay: ON"
+        } else {
+            "Autoplay: OFF"
+        })
+        .size(11))
+        .padding([5, 11])
+        .style(toggle_button_style(mode, autoplay_next))
+        .on_press(Message::ToggleAutoplayNext(!autoplay_next)),
+    );
+
+    controls_bottom = controls_bottom.push(
+        button(text(format!("Queue ({queue_len})")).size(11))
+            .padding([5, 10])
+            .style(outline_button_style(mode))
+            .on_press(Message::Navigate(crate::ui::messages::Route::Queue)),
+    );
 
     controls_bottom = controls_bottom.push(
         button(text(if audio_only_mode {
@@ -1194,30 +1223,43 @@ pub fn view<'a>(
                 .cloned();
             let dur = rv.formatted_duration();
             rel_col = rel_col.push(
-                button(
+                container(
                     row![
-                        thumbnail_box(thumb, &dur, 128.0, 72.0, mode),
-                        column![
-                            text(truncate_text(&rv.title, 46))
-                                .size(12)
-                                .color(t.text_primary),
-                            muted_text(truncate_text(&rv.channel_name, 26), mode, 11.0),
-                            muted_text(
-                                rv.view_count_text.as_deref().unwrap_or(""),
-                                mode,
-                                10.0
-                            ),
-                        ]
-                        .spacing(3)
-                        .width(Length::Fill),
+                        button(
+                            row![
+                                thumbnail_box(thumb, &dur, 112.0, 63.0, mode),
+                                column![
+                                    text(truncate_text(&rv.title, 40))
+                                        .size(12)
+                                        .color(t.text_primary),
+                                    muted_text(truncate_text(&rv.channel_name, 22), mode, 11.0),
+                                    muted_text(
+                                        rv.view_count_text.as_deref().unwrap_or(""),
+                                        mode,
+                                        10.0
+                                    ),
+                                ]
+                                .spacing(2)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding(0)
+                        .width(Length::Fill)
+                        .style(ghost_button_style(mode))
+                        .on_press(Message::OpenVideo(rv.clone())),
+                        button(text("+Q").size(11))
+                            .padding([6, 8])
+                            .style(outline_button_style(mode))
+                            .on_press(Message::AddToQueue(rv.clone())),
                     ]
-                    .spacing(10)
+                    .spacing(6)
                     .align_y(Alignment::Center),
                 )
                 .padding(8)
                 .width(Length::Fill)
-                .style(outline_button_style(mode))
-                .on_press(Message::OpenVideo(rv.clone())),
+                .style(card_style(mode)),
             );
         }
     }

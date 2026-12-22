@@ -75,8 +75,10 @@ class PlayerActivity : Activity() {
     private lateinit var skipBtn: Button
     private lateinit var audioBtn: Button
     private lateinit var dlBtn: Button
+    private lateinit var autoplayBtn: Button
     private lateinit var speedBtn: Button
     private lateinit var saveBtn: Button
+    private var relatedVideos: List<JSONObject> = emptyList()
 
     private lateinit var videoSummary: JSONObject
     private var videoId: String = ""
@@ -172,6 +174,9 @@ class PlayerActivity : Activity() {
                     sponsorBar.invalidate()
                 } else if (state == Player.STATE_ENDED) {
                     saveProgressNow()
+                    if (PlayerHolder.autoplayEnabled) {
+                        playNextAuto()
+                    }
                 }
                 if (backgroundPlayEnabled && state != Player.STATE_IDLE) {
                     startBgServiceSafely()
@@ -187,6 +192,7 @@ class PlayerActivity : Activity() {
             sbPrefs = WatchkittyCore.loadSponsorBlockPrefs().getOrNull() ?: JSONObject()
             backgroundPlayEnabled = prefs.optBoolean("background_play", true)
             PlayerHolder.backgroundPlayEnabled = backgroundPlayEnabled
+            PlayerHolder.autoplayEnabled = prefs.optBoolean("autoplay_next", true)
             audioOnlyMode = if (resumingSame) {
                 PlayerHolder.audioOnlyMode
             } else {
@@ -223,11 +229,22 @@ class PlayerActivity : Activity() {
                 )
             }
 
+            val detailsObj = WatchkittyCore.getVideoDetails(videoId).getOrNull()
+            val relArr = detailsObj?.optJSONArray("related_videos")
+            val relList = mutableListOf<JSONObject>()
+            if (relArr != null) {
+                for (i in 0 until relArr.length()) {
+                    relList.add(relArr.getJSONObject(i))
+                }
+            }
+
             uiHandler.post {
+                relatedVideos = relList
                 segments = parsed
                 sponsorBar.segments = parsed
                 sponsorBar.invalidate()
                 saveBtn.text = if (isSaved) "Saved" else "Save"
+                autoplayBtn.text = if (PlayerHolder.autoplayEnabled) "Autoplay: ON" else "Autoplay: OFF"
                 speedBtn.text = "${currentSpeed}x"
                 updateAudioOnlyUi()
                 PlayerHolder.currentVideoJson = videoSummary
@@ -258,7 +275,7 @@ class PlayerActivity : Activity() {
         audioOnlyCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#0E1116"))
+            setBackgroundColor(Color.parseColor("#151B19"))
             setPadding(dp(28), dp(28), dp(28), dp(28))
             visibility = View.GONE
         }
@@ -266,27 +283,27 @@ class PlayerActivity : Activity() {
             text = "AUDIO-ONLY DATA SAVER"
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#2DBAA8"))
+            setTextColor(Color.parseColor("#7CBBB3"))
             gravity = Gravity.CENTER
         })
         audioCardTitle = TextView(this).apply {
             text = videoSummary.optString("title", "")
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#ECF1F7"))
+            setTextColor(Color.parseColor("#EFE7D8"))
             gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, dp(6))
         }
         audioCardSub = TextView(this).apply {
             text = videoSummary.optString("channel_name", "")
             textSize = 14f
-            setTextColor(Color.parseColor("#ADBACC"))
+            setTextColor(Color.parseColor("#C3B8A4"))
             gravity = Gravity.CENTER
         }
         audioCardInfo = TextView(this).apply {
             text = "Only the audio stream is fetched. Zero video data downloaded."
             textSize = 12f
-            setTextColor(Color.parseColor("#7A889C"))
+            setTextColor(Color.parseColor("#8F9E96"))
             gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, 0)
         }
@@ -313,6 +330,9 @@ class PlayerActivity : Activity() {
             maxWidth = dp(280)
             setPadding(0, 0, dp(10), 0)
         }
+        val prevBtn = miniBtn("Prev") { playPrev() }
+        val nextBtn = miniBtn("Next") { playNextAuto() }
+        autoplayBtn = miniBtn("Autoplay") { toggleAutoplay() }
         audioBtn = miniBtn("Audio only") { toggleAudioOnlyMode() }
         dlBtn = miniBtn("Download") { showDownloadDialog() }
         speedBtn = miniBtn("1.0x") { cycleSpeed() }
@@ -320,6 +340,12 @@ class PlayerActivity : Activity() {
         val backBtn = miniBtn("Back") { finish() }
 
         topBar.addView(titleOverlay)
+        topBar.addView(prevBtn)
+        topBar.addView(spaceW(dp(5)))
+        topBar.addView(nextBtn)
+        topBar.addView(spaceW(dp(5)))
+        topBar.addView(autoplayBtn)
+        topBar.addView(spaceW(dp(5)))
         topBar.addView(audioBtn)
         topBar.addView(spaceW(dp(5)))
         topBar.addView(dlBtn)
@@ -335,7 +361,7 @@ class PlayerActivity : Activity() {
         statusOverlay = TextView(this).apply {
             text = "Resolving streams via Rust InnerTube core…"
             textSize = 13f
-            setTextColor(Color.parseColor("#2DBAA8"))
+            setTextColor(Color.parseColor("#7CBBB3"))
             setBackgroundColor(Color.parseColor("#AA0E1116"))
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
@@ -358,8 +384,8 @@ class PlayerActivity : Activity() {
             text = "Skip segment"
             isAllCaps = false
             visibility = View.GONE
-            setTextColor(Color.parseColor("#0A1717"))
-            setBackgroundColor(Color.parseColor("#2DBAA8"))
+            setTextColor(Color.parseColor("#151B19"))
+            setBackgroundColor(Color.parseColor("#7CBBB3"))
             setPadding(dp(16), dp(8), dp(16), dp(8))
             isFocusable = true
             setOnClickListener { manualSkipCurrent() }
@@ -593,6 +619,56 @@ class PlayerActivity : Activity() {
                     showHud("Speed ${next}x")
                 }
             }
+        }
+    }
+
+    private fun toggleAutoplay() {
+        PlayerHolder.autoplayEnabled = !PlayerHolder.autoplayEnabled
+        autoplayBtn.text = if (PlayerHolder.autoplayEnabled) "Autoplay: ON" else "Autoplay: OFF"
+        prefs.put("autoplay_next", PlayerHolder.autoplayEnabled)
+        WatchkittyCore.executor.execute { WatchkittyCore.savePreferences(prefs) }
+        showHud(if (PlayerHolder.autoplayEnabled) "Autoplay ON" else "Autoplay OFF")
+    }
+
+    private fun switchToVideo(next: JSONObject) {
+        saveProgressNow()
+        videoSummary = next
+        videoId = next.optString("id", "")
+        if (videoId.isEmpty()) return
+        PlayerHolder.currentVideoJson = next
+        titleOverlay.text = next.optString("title", "Loading…")
+        audioCardTitle.text = next.optString("title", "")
+        audioCardSub.text = next.optString("channel_name", "")
+        skippedUuids.clear()
+        refreshAttempted = false
+        lastSavedPos = 0.0
+        showHud("Up next: ${next.optString("title", "")}")
+        loadStreams(forceRefresh = false, resumeSec = 0.0)
+        WatchkittyCore.executor.execute {
+            WatchkittyCore.recordWatch(next, 0.0)
+            val detailsObj = WatchkittyCore.getVideoDetails(videoId).getOrNull()
+            val relArr = detailsObj?.optJSONArray("related_videos")
+            val relList = mutableListOf<JSONObject>()
+            if (relArr != null) {
+                for (i in 0 until relArr.length()) relList.add(relArr.getJSONObject(i))
+            }
+            uiHandler.post { relatedVideos = relList }
+        }
+    }
+
+    private fun playNextAuto() {
+        val next = PlayerHolder.nextInQueue() ?: relatedVideos.firstOrNull()
+        if (next != null) {
+            switchToVideo(next)
+        } else {
+            showHud("End of queue")
+        }
+    }
+
+    private fun playPrev() {
+        val prev = PlayerHolder.prevInQueue()
+        if (prev != null) {
+            switchToVideo(prev)
         }
     }
 
@@ -902,12 +978,12 @@ class PlayerActivity : Activity() {
                     "Preview" -> Color.parseColor("#008FD6")
                     "Filler" -> Color.parseColor("#7300FF")
                     "MusicOfftopic" -> Color.parseColor("#FF9900")
-                    else -> Color.parseColor("#2DBAA8")
+                    else -> Color.parseColor("#7CBBB3")
                 }
                 canvas.drawRect(sx, 0f, ex.coerceAtLeast(sx + 3f), h, paint)
             }
 
-            paint.color = Color.parseColor("#2DBAA8")
+            paint.color = Color.parseColor("#7CBBB3")
             val px = ((positionSec / durationSec).coerceIn(0.0, 1.0) * w).toFloat()
             canvas.drawRect(px - 2f, 0f, px + 2f, h, paint)
         }
