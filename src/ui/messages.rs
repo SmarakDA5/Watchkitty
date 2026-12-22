@@ -10,6 +10,7 @@ use iced::window;
 pub enum Route {
     #[default]
     Home,
+    Shorts,
     Search,
     Player,
     Queue,
@@ -50,12 +51,22 @@ pub enum Message {
     CancelSearch,
     SetSearchFilter(SearchFilter),
     SearchFinished(u64, Result<SearchResults, String>),
+    SearchSuggestionsLoaded(String, Result<Vec<String>, String>),
     ToggleVoiceSearch,
     VoiceTranscriptionFinished(Result<String, String>),
+
+    // Shorts
+    LoadShorts,
+    ShortsLoaded(Result<Vec<VideoSummary>, String>),
+    ShortNext,
+    ShortPrev,
 
     // Video playback & loading
     OpenVideo(VideoSummary),
     VideoDetailsLoaded(String, Result<VideoDetails, String>),
+    CommentsLoaded(String, Result<Vec<crate::models::VideoComment>, String>),
+    CopyVideoLink(String),
+    ToggleLocalLike(String),
     StreamsResolved {
         video_id: String,
         generation: u64,

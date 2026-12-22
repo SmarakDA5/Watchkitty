@@ -9,7 +9,12 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import org.json.JSONObject
 
@@ -73,10 +78,28 @@ object PlayerHolder {
         }
     }
 
+    @OptIn(UnstableApi::class)
     fun getOrCreate(context: Context): ExoPlayer {
         val existing = player
         if (existing != null) return existing
-        val exo = ExoPlayer.Builder(context.applicationContext).build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // min buffer before steady state
+                90_000, // max buffer ahead (reduces rebuffering stalls)
+                1_500,  // fast start buffer
+                3_000   // resume smoothly after rebuffer
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        val exo = ExoPlayer.Builder(context.applicationContext)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
         player = exo
         return exo
     }

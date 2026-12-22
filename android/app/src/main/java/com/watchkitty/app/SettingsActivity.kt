@@ -1,8 +1,8 @@
 package com.watchkitty.app
 
 import android.app.Activity
-import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +18,7 @@ import org.json.JSONObject
 
 class SettingsActivity : Activity() {
     private val uiHandler = Handler(Looper.getMainLooper())
+    private lateinit var scroll: ScrollView
     private lateinit var body: LinearLayout
 
     private val categories = listOf(
@@ -40,11 +41,12 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#151B19")) }
+        val p = WatchkittyCore.palette()
+        scroll = ScrollView(this).apply { setBackgroundColor(p.bg) }
         body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = (16 * resources.displayMetrics.density).toInt()
-            setPadding(p, p, p, p)
+            val pad = dp(16)
+            setPadding(pad, pad, pad, pad)
         }
         scroll.addView(body)
         setContentView(scroll)
@@ -52,6 +54,26 @@ class SettingsActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun pal() = WatchkittyCore.palette()
+
+    private fun pillBg(active: Boolean = false) = StateListDrawable().apply {
+        val p = pal()
+        val normal = WatchkittyCore.roundedCardDrawable(
+            if (active) p.frame else p.surface,
+            if (active) p.frame else p.border,
+            dp(14).toFloat(),
+            dp(1).coerceAtLeast(1)
+        )
+        val focused = WatchkittyCore.roundedCardDrawable(
+            if (active) p.frame else p.elevated,
+            p.accent,
+            dp(14).toFloat(),
+            dp(2).coerceAtLeast(2)
+        )
+        addState(intArrayOf(android.R.attr.state_focused), focused)
+        addState(intArrayOf(android.R.attr.state_pressed), focused)
+        addState(intArrayOf(), normal)
+    }
 
     private fun loadAndRender() {
         WatchkittyCore.executor.execute {
@@ -60,35 +82,56 @@ class SettingsActivity : Activity() {
             val sbPrefs = WatchkittyCore.loadSponsorBlockPrefs().getOrNull() ?: JSONObject()
             val lists = WatchkittyCore.listFilterLists().getOrNull() ?: JSONArray()
             val stats = WatchkittyCore.adblockStats().getOrNull() ?: JSONObject()
+            WatchkittyCore.isLightTheme = prefs.optString("theme", "dark").equals("light", ignoreCase = true)
             uiHandler.post { render(prefs, sbPrefs, lists, stats) }
         }
     }
 
     private fun render(prefs: JSONObject, sbPrefs: JSONObject, lists: JSONArray, stats: JSONObject) {
+        val p = pal()
+        scroll.setBackgroundColor(p.bg)
         body.removeAllViews()
         body.addView(header("Watchkitty Settings"))
 
-        // --- Playback ---
-        body.addView(section("Playback"))
+        fun savePrefs() { WatchkittyCore.executor.execute { WatchkittyCore.savePreferences(prefs) } }
+
+        // --- Appearance & Playback ---
+        body.addView(section("Appearance & Playback"))
+        val isLight = prefs.optString("theme", "dark").equals("light", ignoreCase = true)
+        body.addView(cycleRow("Theme", if (isLight) "Light (Vintage Cream)" else "Dark (Retro Espresso)") {
+            val next = if (prefs.optString("theme", "dark").equals("light", ignoreCase = true)) "dark" else "light"
+            prefs.put("theme", next)
+            WatchkittyCore.isLightTheme = next == "light"
+            savePrefs()
+            render(prefs, sbPrefs, lists, stats)
+        })
+        val qualities = listOf("2160p", "1440p", "1080p", "720p", "480p", "360p", "audio")
+        body.addView(cycleRow("Default quality", prefs.optString("default_quality", "720p")) { btn ->
+            val cur = prefs.optString("default_quality", "720p")
+            val next = qualities[(qualities.indexOf(cur) + 1) % qualities.size]
+            prefs.put("default_quality", next)
+            btn.text = next
+            savePrefs()
+        })
         body.addView(CheckBox(this).apply {
             text = "Background play (keep playing with screen off / other apps)"
-            setTextColor(Color.parseColor("#EFE7D8"))
+            setTextColor(p.textPrimary)
             isChecked = prefs.optBoolean("background_play", true)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
                 prefs.put("background_play", checked)
                 PlayerHolder.backgroundPlayEnabled = checked
-                WatchkittyCore.executor.execute { WatchkittyCore.savePreferences(prefs) }
+                savePrefs()
             }
         })
         body.addView(CheckBox(this).apply {
             text = "Default to Audio-only mode (never fetch video stream to save data)"
-            setTextColor(Color.parseColor("#EFE7D8"))
+            setTextColor(p.textPrimary)
             isChecked = prefs.optBoolean("audio_only_mode", false)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
                 prefs.put("audio_only_mode", checked)
-                WatchkittyCore.executor.execute { WatchkittyCore.savePreferences(prefs) }
+                savePrefs()
             }
         })
 
@@ -97,7 +140,6 @@ class SettingsActivity : Activity() {
         val gc = prefs.optJSONObject("gesture_config") ?: JSONObject().also {
             prefs.put("gesture_config", it)
         }
-        fun savePrefs() { WatchkittyCore.executor.execute { WatchkittyCore.savePreferences(prefs) } }
 
         body.addView(cycleRow("Seek step (s)", "${gc.optInt("seek_step_seconds", 10)}s") { btn ->
             val cur = gc.optInt("seek_step_seconds", 10)
@@ -160,7 +202,7 @@ class SettingsActivity : Activity() {
         body.addView(section("SponsorBlock"))
         body.addView(CheckBox(this).apply {
             text = "Enable SponsorBlock"
-            setTextColor(Color.parseColor("#EFE7D8"))
+            setTextColor(p.textPrimary)
             isChecked = prefs.optBoolean("sponsorblock_enabled", true)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
@@ -170,7 +212,7 @@ class SettingsActivity : Activity() {
         })
         body.addView(CheckBox(this).apply {
             text = "Auto-skip enabled categories"
-            setTextColor(Color.parseColor("#EFE7D8"))
+            setTextColor(p.textPrimary)
             isChecked = prefs.optBoolean("sponsorblock_auto_skip", true)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
@@ -185,13 +227,13 @@ class SettingsActivity : Activity() {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val cbEn = CheckBox(this).apply {
                 text = label
-                setTextColor(Color.parseColor("#EFE7D8"))
+                setTextColor(p.textPrimary)
                 isChecked = catObj?.optBoolean("enabled", true) ?: true
                 isFocusable = true
             }
             val cbAuto = CheckBox(this).apply {
                 text = "Auto-skip"
-                setTextColor(Color.parseColor("#C3B8A4"))
+                setTextColor(p.textSecondary)
                 isChecked = catObj?.optBoolean("auto_skip", true) ?: true
                 isFocusable = true
             }
@@ -211,18 +253,18 @@ class SettingsActivity : Activity() {
         body.addView(section("Ad & Privacy Filtering (adblock-rust)"))
         body.addView(TextView(this).apply {
             text = "Note: Network filtering blocks ad servers and trackers (EasyList/EasyPrivacy/custom rules), not ads embedded inside video streams. Use SponsorBlock to skip creator-embedded segments."
-            setTextColor(Color.parseColor("#D9A05B"))
+            setTextColor(p.warning)
             textSize = 12f
             setPadding(0, dp(4), 0, dp(8))
         })
         body.addView(TextView(this).apply {
             text = "Loaded: ${stats.optInt("loaded_lists")} lists · ${stats.optInt("loaded_rules")} rules · Blocked: ${stats.optLong("blocked_requests")}"
-            setTextColor(Color.parseColor("#7CBBB3"))
+            setTextColor(if (WatchkittyCore.isLightTheme) p.frame else p.accent)
             textSize = 12f
         })
         body.addView(CheckBox(this).apply {
             text = "Enable network filtering"
-            setTextColor(Color.parseColor("#EFE7D8"))
+            setTextColor(p.textPrimary)
             isChecked = prefs.optBoolean("adblock_enabled", true)
             isFocusable = true
             setOnCheckedChangeListener { _, checked ->
@@ -239,7 +281,7 @@ class SettingsActivity : Activity() {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val cb = CheckBox(this).apply {
                 text = "$name (${l.optInt("rule_count")} rules)"
-                setTextColor(Color.parseColor("#EFE7D8"))
+                setTextColor(p.textPrimary)
                 isChecked = l.optBoolean("enabled", true)
                 isFocusable = true
                 setOnCheckedChangeListener { _, checked ->
@@ -252,8 +294,8 @@ class SettingsActivity : Activity() {
                     text = "Update"
                     isAllCaps = false
                     isFocusable = true
-                    setBackgroundResource(R.drawable.focus_btn_bg)
-                    setTextColor(Color.WHITE)
+                    background = pillBg()
+                    setTextColor(p.textPrimary)
                     setOnClickListener {
                         Toast.makeText(this@SettingsActivity, "Updating $name…", Toast.LENGTH_SHORT).show()
                         WatchkittyCore.executor.execute {
@@ -273,20 +315,24 @@ class SettingsActivity : Activity() {
         body.addView(section("Add custom filter-list URL"))
         val nameInput = EditText(this).apply {
             hint = "List name"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#8F9E96"))
+            setTextColor(p.textPrimary)
+            setHintTextColor(p.textMuted)
+            background = WatchkittyCore.roundedCardDrawable(p.surface, p.border, dp(10).toFloat(), dp(1).coerceAtLeast(1))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         val urlInput = EditText(this).apply {
             hint = "https://example.com/list.txt"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#8F9E96"))
+            setTextColor(p.textPrimary)
+            setHintTextColor(p.textMuted)
+            background = WatchkittyCore.roundedCardDrawable(p.surface, p.border, dp(10).toFloat(), dp(1).coerceAtLeast(1))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         val addBtn = Button(this).apply {
             text = "Add subscription"
             isAllCaps = false
             isFocusable = true
-            setBackgroundResource(R.drawable.focus_btn_bg)
-            setTextColor(Color.WHITE)
+            background = pillBg(active = true)
+            setTextColor(p.frameText)
             setOnClickListener {
                 val n = nameInput.text.toString().trim()
                 val u = urlInput.text.toString().trim()
@@ -298,20 +344,24 @@ class SettingsActivity : Activity() {
                 }
             }
         }
-        body.addView(nameInput)
-        body.addView(urlInput)
+        val lpSp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
+        }
+        body.addView(nameInput, lpSp)
+        body.addView(urlInput, LinearLayout.LayoutParams(lpSp))
         body.addView(addBtn)
     }
 
     private fun cycleRow(label: String, value: String, onCycle: (Button) -> Unit): LinearLayout {
+        val p = pal()
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(3), 0, dp(3))
+            setPadding(0, dp(4), 0, dp(4))
         }
         row.addView(
             TextView(this).apply {
                 text = label
-                setTextColor(Color.parseColor("#C3B8A4"))
+                setTextColor(p.textSecondary)
                 textSize = 13f
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -320,8 +370,8 @@ class SettingsActivity : Activity() {
             text = value
             isAllCaps = false
             isFocusable = true
-            setBackgroundResource(R.drawable.focus_btn_bg)
-            setTextColor(Color.WHITE)
+            background = pillBg()
+            setTextColor(p.textPrimary)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener { onCycle(this) }
         }
@@ -329,19 +379,22 @@ class SettingsActivity : Activity() {
         return row
     }
 
-    private fun header(s: String): TextView = TextView(this).apply {
-        text = s
-        textSize = 22f
-        setTypeface(null, Typeface.BOLD)
-        setTextColor(Color.parseColor("#7CBBB3"))
-        setPadding(0, 0, 0, dp(8))
+    private fun header(s: String): TextView {
+        val p = pal()
+        return TextView(this).apply {
+            text = s
+            textSize = 22f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(if (WatchkittyCore.isLightTheme) p.textPrimary else p.accent)
+            setPadding(0, 0, 0, dp(8))
+        }
     }
 
     private fun section(s: String): TextView = TextView(this).apply {
         text = s
         textSize = 16f
         setTypeface(null, Typeface.BOLD)
-        setTextColor(Color.parseColor("#EFE7D8"))
+        setTextColor(pal().textPrimary)
         setPadding(0, dp(16), 0, dp(6))
     }
 }

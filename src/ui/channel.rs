@@ -471,6 +471,10 @@ pub fn view_saved<'a>(
                         ]
                         .spacing(4)
                         .width(Length::Fill),
+                        button(text("+ Queue").size(12))
+                            .padding([6, 12])
+                            .style(outline_button_style(mode))
+                            .on_press(Message::AddToQueue(summary.clone())),
                         button(text("Unsave").size(12))
                             .padding([6, 12])
                             .style(outline_button_style(mode))

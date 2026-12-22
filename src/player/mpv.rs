@@ -341,11 +341,15 @@ fn run_mpv_thread(
         init.set_option("osc", "no")?;
         init.set_option("osd-level", 0i64)?;
         init.set_option("cache", "yes")?;
-        init.set_option("demuxer-max-bytes", "64MiB")?;
-        init.set_option("demuxer-max-back-bytes", "32MiB")?;
+        init.set_option("cache-secs", 120i64)?;
+        init.set_option("demuxer-readahead-secs", 60i64)?;
+        init.set_option("demuxer-max-bytes", "128MiB")?;
+        init.set_option("demuxer-max-back-bytes", "64MiB")?;
+        init.set_option("stream-buffer-size", "4MiB")?;
+        init.set_option("force-seekable", "yes")?;
         init.set_option("hwdec", if initial_hwdec { "auto-copy" } else { "no" })?;
         init.set_option("volume", initial_volume.clamp(0.0, 130.0))?;
-        init.set_option("network-timeout", 15i64)?;
+        init.set_option("network-timeout", 20i64)?;
         init.set_option(
             "user-agent",
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",

@@ -2,7 +2,7 @@ use crate::adblock::AdblockService;
 use crate::cache::AppCache;
 use crate::models::{
     ChannelDetails, ChannelSummary, PlaylistDetails, PlaylistSummary, QualityPreset,
-    ResolvedStreams, SearchResults, StreamFormat, VideoDetails, VideoSummary,
+    ResolvedStreams, SearchResults, StreamFormat, VideoComment, VideoDetails, VideoSummary,
 };
 use crate::youtube::metadata::{best_thumbnail_url, format_view_count};
 use crate::youtube::provider::{ProviderError, YouTubeProvider};
@@ -732,5 +732,102 @@ impl YouTubeProvider for InnerTubeProvider {
             .insert(normalized_id, details.clone())
             .await;
         Ok(details)
+    }
+
+    async fn get_comments(&self, video_id: &str) -> Result<Vec<VideoComment>, ProviderError> {
+        let yt = self.get_client().await?;
+        let res = yt
+            .get_comments(video_id)
+            .await
+            .map_err(Self::map_innertube_err)?;
+        let out = res
+            .comments
+            .into_iter()
+            .take(30)
+            .map(|thread| {
+                let c = thread.comment;
+                let author = if c.author_name.trim().is_empty() {
+                    "YouTube user".to_string()
+                } else {
+                    c.author_name
+                };
+                VideoComment {
+                    id: c.comment_id,
+                    author_name: author,
+                    author_avatar_url: c.author_thumbnail,
+                    text: c.text,
+                    published_text: c.published_time,
+                    like_count_text: c.like_count_text,
+                    reply_count: c.reply_count.unwrap_or(0),
+                    is_pinned: c.is_pinned,
+                    is_channel_owner: c.is_author_channel_owner,
+                }
+            })
+            .collect();
+        Ok(out)
+    }
+
+    async fn get_search_suggestions(&self, query: &str) -> Result<Vec<String>, ProviderError> {
+        let q = query.trim();
+        if q.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let yt = self.get_client().await?;
+        let res = yt
+            .get_search_suggestions(q, false)
+            .await
+            .map_err(Self::map_innertube_err)?;
+        Ok(res.suggestions.into_iter().take(8).collect())
+    }
+
+    async fn get_shorts_feed(&self) -> Result<Vec<VideoSummary>, ProviderError> {
+        let yt = self.get_client().await?;
+        let mut videos = Vec::new();
+        // Query `#shorts` and prioritize short-duration clips (<= 90s)
+        let queries = ["#shorts trending", "#shorts", "#shorts science", "#shorts tech"];
+        for q in queries {
+            if let Ok(raw) = yt.search(q, None).await {
+                for item in raw.items {
+                    if let SearchResultItem::Video(v) = item {
+                        let dur = v.duration.as_deref().and_then(parse_duration_text);
+                        let looks_short = dur.map(|d| d <= 90).unwrap_or(false)
+                            || v.title.to_ascii_lowercase().contains("#short");
+                        if !looks_short {
+                            continue;
+                        }
+                        if videos.iter().any(|existing: &VideoSummary| existing.id == v.video_id) {
+                            continue;
+                        }
+                        let thumb = v
+                            .thumbnails
+                            .iter()
+                            .max_by_key(|t| t.width)
+                            .map(|t| t.url.clone());
+                        videos.push(VideoSummary {
+                            id: v.video_id,
+                            title: v.title,
+                            channel_id: if v.channel_id.is_empty() {
+                                None
+                            } else {
+                                Some(v.channel_id)
+                            },
+                            channel_name: v.author,
+                            channel_avatar_url: None,
+                            thumbnail_url: thumb,
+                            duration_seconds: dur,
+                            duration_text: v.duration,
+                            view_count_text: v.view_count,
+                            published_text: v.published_time,
+                            is_live: false,
+                            description_snippet: None,
+                        });
+                    }
+                }
+            }
+            if videos.len() >= 15 {
+                break;
+            }
+        }
+        Ok(videos)
     }
 }

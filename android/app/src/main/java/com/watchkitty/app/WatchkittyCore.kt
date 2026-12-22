@@ -32,6 +32,64 @@ object WatchkittyCore {
 
     @Volatile
     private var initialized = false
+    @Volatile
+    var isLightTheme = false
+    val likedIds: MutableSet<String> = mutableSetOf()
+
+    data class RetroPalette(
+        val bg: Int,
+        val surface: Int,
+        val elevated: Int,
+        val border: Int,
+        val textPrimary: Int,
+        val textSecondary: Int,
+        val textMuted: Int,
+        val accent: Int,
+        val frame: Int,
+        val frameText: Int,
+        val danger: Int,
+        val warning: Int
+    )
+
+    fun palette(): RetroPalette = if (isLightTheme) {
+        RetroPalette(
+            bg = android.graphics.Color.parseColor("#F4EEE2"),
+            surface = android.graphics.Color.parseColor("#FAF5EA"),
+            elevated = android.graphics.Color.parseColor("#ECE3D2"),
+            border = android.graphics.Color.parseColor("#B7725E"),
+            textPrimary = android.graphics.Color.parseColor("#261A14"),
+            textSecondary = android.graphics.Color.parseColor("#5A4437"),
+            textMuted = android.graphics.Color.parseColor("#7E695A"),
+            accent = android.graphics.Color.parseColor("#3F8574"),
+            frame = android.graphics.Color.parseColor("#AB503E"),
+            frameText = android.graphics.Color.parseColor("#FAF5EA"),
+            danger = android.graphics.Color.parseColor("#B03326"),
+            warning = android.graphics.Color.parseColor("#B8782A")
+        )
+    } else {
+        RetroPalette(
+            bg = android.graphics.Color.parseColor("#131210"),
+            surface = android.graphics.Color.parseColor("#1A1815"),
+            elevated = android.graphics.Color.parseColor("#231F1B"),
+            border = android.graphics.Color.parseColor("#5C362C"),
+            textPrimary = android.graphics.Color.parseColor("#F0E8DA"),
+            textSecondary = android.graphics.Color.parseColor("#B8AC99"),
+            textMuted = android.graphics.Color.parseColor("#8D867C"),
+            accent = android.graphics.Color.parseColor("#7CBBB3"),
+            frame = android.graphics.Color.parseColor("#AB503E"),
+            frameText = android.graphics.Color.parseColor("#FAF5EA"),
+            danger = android.graphics.Color.parseColor("#D2503F"),
+            warning = android.graphics.Color.parseColor("#D9A05B")
+        )
+    }
+
+    fun roundedCardDrawable(fillColor: Int, strokeColor: Int, radiusPx: Float, strokePx: Int = 2): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(fillColor)
+            if (strokePx > 0) setStroke(strokePx, strokeColor)
+        }
 
     fun isTelevision(context: Context): Boolean {
         if (BuildConfig.FORCE_TV_MODE) return true
@@ -158,6 +216,9 @@ object WatchkittyCore {
 
     fun getChannelDetails(channelId: String): Result<JSONObject> = parseObject(nativeGetChannelDetails(channelId))
     fun getPlaylistDetails(playlistId: String): Result<JSONObject> = parseObject(nativeGetPlaylistDetails(playlistId))
+    fun getComments(videoId: String): Result<JSONArray> = parseArray(nativeGetComments(videoId))
+    fun getSearchSuggestions(query: String): Result<JSONArray> = parseArray(nativeGetSearchSuggestions(query))
+    fun getShortsFeed(): Result<JSONArray> = parseArray(nativeGetShortsFeed())
     fun fetchSponsorSegments(videoId: String): Result<JSONArray> = parseArray(nativeFetchSponsorSegments(videoId))
     fun submitSponsorSegment(videoId: String, startSec: Double, endSec: Double, category: String): Result<String> =
         parseEnvelope(nativeSubmitSponsorSegment(videoId, startSec, endSec, category)).map { it.optString("data", "ok") }
@@ -205,6 +266,43 @@ object WatchkittyCore {
 
     fun adblockStats(): Result<JSONObject> = parseObject(nativeAdblockStats())
 
+    fun parseChapters(description: String, durationSec: Double): List<Pair<String, Double>> {
+        val out = mutableListOf<Pair<String, Double>>()
+        val maxS = if (durationSec > 0) durationSec else Double.MAX_VALUE
+        for (rawLine in description.lines()) {
+            val line = rawLine.trim().trimStart('(', '[', '-', '•', '*').trimStart()
+            var splitAt = -1
+            for (i in line.indices) {
+                val c = line[i]
+                if (!c.isDigit() && c != ':') {
+                    splitAt = i
+                    break
+                }
+            }
+            if (splitAt <= 0) continue
+            val ts = line.substring(0, splitAt)
+            if (!ts.contains(':')) continue
+            val parts = ts.split(':')
+            if (parts.size !in 2..3) continue
+            var secs = 0L
+            var ok = true
+            for (i in parts.indices) {
+                val v = parts[i].toLongOrNull()
+                if (v == null || (i > 0 && v >= 60)) {
+                    ok = false
+                    break
+                }
+                secs = secs * 60 + v
+            }
+            if (!ok || secs.toDouble() > maxS) continue
+            val title = line.substring(splitAt).trimStart(')', ']', '-', '–', '—', ':', '|', ' ').trim()
+            if (title.isEmpty()) continue
+            if (out.isNotEmpty() && kotlin.math.abs(out.last().second - secs.toDouble()) < 0.5) continue
+            out.add(title to secs.toDouble())
+        }
+        return if (out.size >= 2 && out[0].second < 15.0) out.sortedBy { it.second } else emptyList()
+    }
+
     fun formatDuration(seconds: Long): String {
         if (seconds <= 0L) return ""
         val h = seconds / 3600
@@ -236,6 +334,9 @@ object WatchkittyCore {
     private external fun nativeDeleteDownload(id: Long): String
     private external fun nativeGetChannelDetails(channelId: String): String
     private external fun nativeGetPlaylistDetails(playlistId: String): String
+    private external fun nativeGetComments(videoId: String): String
+    private external fun nativeGetSearchSuggestions(query: String): String
+    private external fun nativeGetShortsFeed(): String
     private external fun nativeFetchSponsorSegments(videoId: String): String
     private external fun nativeSubmitSponsorSegment(videoId: String, startSec: Double, endSec: Double, category: String): String
     private external fun nativeRecordWatch(videoJson: String, positionSec: Double): String

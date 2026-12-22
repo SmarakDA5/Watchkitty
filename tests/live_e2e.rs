@@ -150,3 +150,79 @@ async fn live_search_extract_sponsorblock_and_real_mpv_playback() {
     assert!((after.speed - 1.5).abs() < 0.05);
     player.stop().expect("stop failed");
 }
+
+#[tokio::test]
+#[ignore = "Requires live network access"]
+async fn live_comments_suggestions_shorts_and_regression_videos() {
+    let cache = AppCache::new();
+    let adblock = AdblockService::new(true);
+    let provider = InnerTubeProvider::new(cache, adblock);
+
+    let suggestions = provider
+        .get_search_suggestions("rust prog")
+        .await
+        .expect("get_search_suggestions failed");
+    println!("[LIVE-V3] Suggestions ({}): {:?}", suggestions.len(), suggestions);
+    assert!(!suggestions.is_empty(), "Expected search suggestions");
+
+    let comments = provider
+        .get_comments("aqz-KE-bpKQ")
+        .await
+        .expect("get_comments failed");
+    println!(
+        "[LIVE-V3] Comments ({}), first={:?}",
+        comments.len(),
+        comments.first().map(|c| (&c.author_name, c.text.chars().take(60).collect::<String>()))
+    );
+    assert!(!comments.is_empty(), "Expected comments on Big Buck Bunny");
+
+    let shorts = provider
+        .get_shorts_feed()
+        .await
+        .expect("get_shorts_feed failed");
+    println!(
+        "[LIVE-V3] Shorts ({}), first={:?}",
+        shorts.len(),
+        shorts.first().map(|v| (&v.id, &v.title, v.duration_seconds))
+    );
+    assert!(!shorts.is_empty(), "Expected Shorts feed items");
+
+    // Verify both previously failing user videos still resolve and play via chunked proxy
+    for vid in ["8msOPSbJUKo", "dsWdH8-U8u8"] {
+        let streams = provider
+            .resolve_streams(vid, QualityPreset::P1080, false)
+            .await
+            .unwrap_or_else(|e| panic!("resolve_streams failed for {vid}: {e}"));
+        let player = LibMpvPlayer::new(0.0, false, true).expect("LibMpvPlayer::new failed");
+        player.set_render_size(640, 360);
+        player
+            .load(LoadMediaRequest {
+                video_url: streams.video_url.clone(),
+                audio_url: streams.audio_url.clone(),
+                subtitle_urls: vec![],
+                start_seconds: 0.0,
+                title: vid.to_string(),
+                hwdec: false,
+            })
+            .expect("load failed");
+        let start = Instant::now();
+        let mut ok = false;
+        while start.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let snap = player.snapshot();
+            if snap.status == PlaybackStatus::Error {
+                panic!("Regression video {vid} failed: {:?}", snap.last_error);
+            }
+            if snap.position_seconds >= 1.0 && snap.video_width > 0 {
+                println!(
+                    "[LIVE-V3] Regression {vid} OK: {}x{} pos={:.2}s tracks={}",
+                    snap.video_width, snap.video_height, snap.position_seconds, snap.tracks.len()
+                );
+                ok = true;
+                break;
+            }
+        }
+        player.stop().ok();
+        assert!(ok, "Timed out playing regression video {vid}");
+    }
+}

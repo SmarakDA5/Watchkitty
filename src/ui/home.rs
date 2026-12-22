@@ -4,8 +4,8 @@ use crate::models::{
 };
 use crate::ui::messages::{Message, Route};
 use crate::ui::{
-    card_style, muted_text, outline_button_style, primary_button_style, thumbnail_box,
-    truncate_text, PaletteTokens,
+    card_style, muted_text, outline_button_style, primary_button_style, progress_thumbnail_box,
+    toggle_button_style, truncate_text, PaletteTokens,
 };
 use iced::widget::{button, column, container, row, scrollable, text, Space};
 use iced::{Alignment, Element, Length};
@@ -30,38 +30,32 @@ pub fn view<'a>(
     ]
     .spacing(4);
 
-    // Discovery topic chips (explicit user-initiated search, no profiling).
-    let mut topic_row = row![].spacing(8);
+    // Mockup-faithful discovery topic pills ("All" active in terracotta)
+    let mut topic_row = row![
+        button(text("All").size(12))
+            .padding([7, 15])
+            .style(toggle_button_style(mode, true))
+            .on_press(Message::Navigate(Route::Home)),
+    ]
+    .spacing(8);
     for topic in DISCOVERY_TOPICS {
         topic_row = topic_row.push(
-            button(text(*topic).size(13))
+            button(text(*topic).size(12))
                 .padding([7, 14])
                 .style(outline_button_style(mode))
                 .on_press(Message::SearchSubmitted((*topic).to_string())),
         );
     }
 
-    let topics_section = column![
-        text("Explore a topic").size(15).color(t.text_primary),
-        topic_row.wrap(),
-    ]
-    .spacing(10);
-
     // Subscriptions strip
     let subs_section: Element<'a, Message> = if subscriptions.is_empty() {
         container(
             row![
-                column![
-                    text("No subscriptions yet").size(15).color(t.text_primary),
-                    muted_text(
-                        "Search for channels and subscribe locally. Subscriptions stay strictly in SQLite.",
-                        mode,
-                        12.0
-                    ),
-                ]
-                .spacing(4)
-                .width(Length::Fill),
-                button(text("Search channels").size(13))
+                text("No subscriptions yet — Search for channels and subscribe locally. Subscriptions stay strictly in SQLite.")
+                    .size(13)
+                    .color(t.text_secondary)
+                    .width(Length::Fill),
+                button(text("Search channels").size(12))
                     .padding([8, 16])
                     .style(primary_button_style(mode))
                     .on_press(Message::Navigate(Route::Search)),
@@ -69,7 +63,8 @@ pub fn view<'a>(
             .align_y(Alignment::Center)
             .spacing(12),
         )
-        .padding(16)
+        .padding([12, 16])
+        .width(Length::Fill)
         .style(card_style(mode))
         .into()
     } else {
@@ -91,7 +86,7 @@ pub fn view<'a>(
                     ]
                     .spacing(2),
                 )
-                .padding([10, 14])
+                .padding([9, 14])
                 .style(outline_button_style(mode))
                 .on_press(Message::OpenChannel(sub.channel_id.clone())),
             );
@@ -112,7 +107,7 @@ pub fn view<'a>(
         .into()
     };
 
-    // Continue watching / recent history
+    // Continue watching with terracotta resume progress bar + inline "+Q" button
     let history_section: Element<'a, Message> = if history.is_empty() {
         container(
             column![
@@ -127,7 +122,7 @@ pub fn view<'a>(
             ]
             .spacing(4),
         )
-        .padding(16)
+        .padding(18)
         .width(Length::Fill)
         .style(card_style(mode))
         .into()
@@ -143,6 +138,12 @@ pub fn view<'a>(
                 .duration_seconds
                 .map(|d| format_duration(d as f64))
                 .unwrap_or_default();
+            let prog_frac = match entry.duration_seconds {
+                Some(d) if d > 0 && entry.position_seconds > 3.0 => {
+                    Some((entry.position_seconds / d as f64) as f32)
+                }
+                _ => None,
+            };
             let summary = VideoSummary {
                 id: entry.video_id.clone(),
                 title: entry.title.clone(),
@@ -157,26 +158,51 @@ pub fn view<'a>(
                 is_live: false,
                 description_snippet: None,
             };
-            let pos_hint = if entry.position_seconds > 5.0 {
-                format!("Resume at {}", format_duration(entry.position_seconds))
+            let meta_hint = if entry.position_seconds > 5.0 {
+                format!(
+                    "{} · Resume {}",
+                    truncate_text(&entry.channel_name, 18),
+                    format_duration(entry.position_seconds)
+                )
             } else {
-                entry.channel_name.clone()
+                truncate_text(&entry.channel_name, 26)
             };
-            let card = button(
+
+            let card = container(
                 column![
-                    thumbnail_box(thumb, &dur, 240.0, 135.0, mode),
-                    text(truncate_text(&entry.title, 48))
-                        .size(13)
-                        .color(t.text_primary),
-                    muted_text(truncate_text(&entry.channel_name, 30), mode, 11.0),
-                    text(pos_hint).size(11).color(t.accent),
+                    button(progress_thumbnail_box(
+                        thumb, &dur, prog_frac, 240.0, 135.0, mode
+                    ))
+                    .padding(0)
+                    .style(crate::ui::ghost_button_style(mode))
+                    .on_press(Message::OpenVideo(summary.clone())),
+                    row![
+                        column![
+                            button(
+                                text(truncate_text(&entry.title, 40))
+                                    .size(13)
+                                    .color(t.text_primary)
+                            )
+                            .padding(0)
+                            .style(crate::ui::ghost_button_style(mode))
+                            .on_press(Message::OpenVideo(summary.clone())),
+                            muted_text(meta_hint, mode, 11.0),
+                        ]
+                        .spacing(3)
+                        .width(Length::Fill),
+                        button(text("+Q").size(11))
+                            .padding([4, 8])
+                            .style(outline_button_style(mode))
+                            .on_press(Message::AddToQueue(summary)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Start),
                 ]
-                .spacing(5)
+                .spacing(8)
                 .width(240.0),
             )
             .padding(10)
-            .style(outline_button_style(mode))
-            .on_press(Message::OpenVideo(summary));
+            .style(card_style(mode));
             grid = grid.push(card);
         }
 
@@ -186,17 +212,17 @@ pub fn view<'a>(
                 Space::new().width(Length::Fill),
                 button(text("View all").size(12))
                     .style(outline_button_style(mode))
-                    .padding([4, 10])
+                    .padding([5, 12])
                     .on_press(Message::Navigate(Route::History)),
             ]
             .align_y(Alignment::Center),
             grid.wrap(),
         ]
-        .spacing(10)
+        .spacing(12)
         .into()
     };
 
-    // Saved videos preview
+    // Saved for later
     let saved_section: Element<'a, Message> = if saved.is_empty() {
         Space::new().height(0).into()
     } else {
@@ -226,20 +252,41 @@ pub fn view<'a>(
                 description_snippet: None,
             };
             grid = grid.push(
-                button(
+                container(
                     column![
-                        thumbnail_box(thumb, &dur, 240.0, 135.0, mode),
-                        text(truncate_text(&item.title, 48))
-                            .size(13)
-                            .color(t.text_primary),
-                        muted_text(truncate_text(&item.channel_name, 30), mode, 11.0),
+                        button(progress_thumbnail_box(
+                            thumb, &dur, None, 240.0, 135.0, mode
+                        ))
+                        .padding(0)
+                        .style(crate::ui::ghost_button_style(mode))
+                        .on_press(Message::OpenVideo(summary.clone())),
+                        row![
+                            column![
+                                button(
+                                    text(truncate_text(&item.title, 40))
+                                        .size(13)
+                                        .color(t.text_primary)
+                                )
+                                .padding(0)
+                                .style(crate::ui::ghost_button_style(mode))
+                                .on_press(Message::OpenVideo(summary.clone())),
+                                muted_text(truncate_text(&item.channel_name, 24), mode, 11.0),
+                            ]
+                            .spacing(3)
+                            .width(Length::Fill),
+                            button(text("+Q").size(11))
+                                .padding([4, 8])
+                                .style(outline_button_style(mode))
+                                .on_press(Message::AddToQueue(summary)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Start),
                     ]
-                    .spacing(5)
+                    .spacing(8)
                     .width(240.0),
                 )
                 .padding(10)
-                .style(outline_button_style(mode))
-                .on_press(Message::OpenVideo(summary)),
+                .style(card_style(mode)),
             );
         }
 
@@ -249,18 +296,18 @@ pub fn view<'a>(
                 Space::new().width(Length::Fill),
                 button(text("View all").size(12))
                     .style(outline_button_style(mode))
-                    .padding([4, 10])
+                    .padding([5, 12])
                     .on_press(Message::Navigate(Route::Saved)),
             ]
             .align_y(Alignment::Center),
             grid.wrap(),
         ]
-        .spacing(10)
+        .spacing(12)
         .into()
     };
 
-    let content = column![header, topics_section, subs_section, history_section, saved_section]
-        .spacing(22)
+    let content = column![header, topic_row.wrap(), subs_section, history_section, saved_section]
+        .spacing(18)
         .padding(24)
         .width(Length::Fill);
 

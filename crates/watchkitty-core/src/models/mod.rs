@@ -311,6 +311,97 @@ pub struct VideoDetails {
     pub captions: Vec<CaptionTrack>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoComment {
+    pub id: String,
+    pub author_name: String,
+    pub author_avatar_url: Option<String>,
+    pub text: String,
+    pub published_text: Option<String>,
+    pub like_count_text: Option<String>,
+    pub reply_count: u64,
+    pub is_pinned: bool,
+    pub is_channel_owner: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoChapter {
+    pub title: String,
+    pub start_seconds: f64,
+}
+
+/// Extract clickable chapters from description lines like `0:00 Intro`, `02:15 - Setup`, `1:03:20 Q&A`.
+pub fn parse_chapters_from_description(
+    description: &str,
+    duration_seconds: Option<u64>,
+) -> Vec<VideoChapter> {
+    let max_secs = duration_seconds.map(|d| d as f64).unwrap_or(f64::MAX);
+    let mut chapters: Vec<VideoChapter> = Vec::new();
+    for raw_line in description.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Look for a leading timestamp token (optionally wrapped in parentheses or brackets).
+        let stripped = line.trim_start_matches(['(', '[', '-', '•', '*']).trim_start();
+        let mut split_at = None;
+        for (idx, ch) in stripped.char_indices() {
+            if !ch.is_ascii_digit() && ch != ':' {
+                split_at = Some(idx);
+                break;
+            }
+        }
+        let Some(end_idx) = split_at else {
+            continue;
+        };
+        let ts_token = &stripped[..end_idx];
+        if !ts_token.contains(':') {
+            continue;
+        }
+        let parts: Vec<&str> = ts_token.split(':').collect();
+        if parts.len() < 2 || parts.len() > 3 {
+            continue;
+        }
+        let mut secs: u64 = 0;
+        let mut valid = true;
+        for (i, p) in parts.iter().enumerate() {
+            if p.is_empty() || p.len() > 3 {
+                valid = false;
+                break;
+            }
+            match p.parse::<u64>() {
+                Ok(v) if i == 0 || v < 60 => secs = secs * 60 + v,
+                _ => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if !valid || (secs as f64) > max_secs {
+            continue;
+        }
+        let title = stripped[end_idx..]
+            .trim_start_matches([')', ']', '-', '–', '—', ':', '|', ' '])
+            .trim();
+        if title.is_empty() {
+            continue;
+        }
+        if chapters.last().map(|c| (c.start_seconds - secs as f64).abs() < 0.5).unwrap_or(false) {
+            continue;
+        }
+        chapters.push(VideoChapter {
+            title: title.to_string(),
+            start_seconds: secs as f64,
+        });
+    }
+    if chapters.len() >= 2 && chapters[0].start_seconds < 15.0 {
+        chapters.sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
+        chapters
+    } else {
+        Vec::new()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelDetails {
     pub id: String,

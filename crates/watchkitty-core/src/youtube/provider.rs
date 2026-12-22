@@ -1,5 +1,6 @@
 use crate::models::{
-    ChannelDetails, PlaylistDetails, QualityPreset, ResolvedStreams, SearchResults, VideoDetails,
+    ChannelDetails, PlaylistDetails, QualityPreset, ResolvedStreams, SearchResults, VideoComment,
+    VideoDetails, VideoSummary,
 };
 use async_trait::async_trait;
 use thiserror::Error;
@@ -61,4 +62,19 @@ pub trait YouTubeProvider: Send + Sync {
         &self,
         playlist_id: &str,
     ) -> Result<PlaylistDetails, ProviderError>;
+
+    /// Retrieve top comments for a video (read-only, no account required).
+    async fn get_comments(&self, _video_id: &str) -> Result<Vec<VideoComment>, ProviderError> {
+        Ok(Vec::new())
+    }
+
+    /// Retrieve live search autocomplete suggestions.
+    async fn get_search_suggestions(&self, _query: &str) -> Result<Vec<String>, ProviderError> {
+        Ok(Vec::new())
+    }
+
+    /// Retrieve a feed of short-form vertical videos (Shorts).
+    async fn get_shorts_feed(&self) -> Result<Vec<VideoSummary>, ProviderError> {
+        Ok(Vec::new())
+    }
 }

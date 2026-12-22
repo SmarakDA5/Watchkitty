@@ -1,6 +1,6 @@
 use crate::models::{
-    format_duration, DownloadMode, GestureConfig, ResolvedStreams, ThemeMode, VideoDetails,
-    VideoSummary,
+    format_duration, DownloadMode, GestureConfig, ResolvedStreams, ThemeMode, VideoChapter,
+    VideoComment, VideoDetails, VideoSummary,
 };
 use crate::player::{FrameBuffer, PlaybackStatus, PlayerSnapshot, TrackType};
 use crate::sponsorblock::{SkipSegment, SponsorBlockPreferences, SponsorCategory};
@@ -572,6 +572,10 @@ pub fn view<'a>(
     gestures: &'a GestureConfig,
     download_menu_open: bool,
     download_status: Option<&'a str>,
+    is_liked: bool,
+    chapters: &'a [VideoChapter],
+    comments: &'a [VideoComment],
+    comments_loading: bool,
     thumbnails: &'a HashMap<String, iced::widget::image::Handle>,
 ) -> Element<'a, Message> {
     let t = PaletteTokens::for_mode(mode);
@@ -1058,11 +1062,6 @@ pub fn view<'a>(
         let meta_line = join_meta(&[
             details.and_then(|d| d.view_count_text.as_deref()).or(v.view_count_text.as_deref()),
             details.and_then(|d| d.published_text.as_deref()).or(v.published_text.as_deref()),
-            if snap.video_width > 0 && snap.video_height > 0 {
-                None
-            } else {
-                None
-            },
         ]);
         let res_info = if snap.video_width > 0 && snap.video_height > 0 {
             format!("{}x{}", snap.video_width, snap.video_height)
@@ -1101,9 +1100,27 @@ pub fn view<'a>(
         action_row = action_row
             .push(Space::new().width(Length::Fill))
             .push(
+                button(text(if is_liked { "Liked" } else { "Like" }).size(12))
+                    .padding([6, 12])
+                    .style(toggle_button_style(mode, is_liked))
+                    .on_press(Message::ToggleLocalLike(v.id.clone())),
+            )
+            .push(
+                button(text("Share").size(12))
+                    .padding([6, 12])
+                    .style(outline_button_style(mode))
+                    .on_press(Message::CopyVideoLink(v.id.clone())),
+            )
+            .push(
+                button(text("+ Queue").size(12))
+                    .padding([6, 12])
+                    .style(outline_button_style(mode))
+                    .on_press(Message::AddToQueue(v.clone())),
+            )
+            .push(
                 button(text(if is_saved { "Saved" } else { "Save" }).size(12))
                     .padding([6, 14])
-                    .style(outline_button_style(mode))
+                    .style(toggle_button_style(mode, is_saved))
                     .on_press(Message::ToggleSaveVideo(v.clone())),
             )
             .push(
@@ -1181,11 +1198,123 @@ pub fn view<'a>(
         .into()
     };
 
-    let main_col = scrollable(
-        column![video_surface, controls_box, download_drawer, submit_drawer, meta_panel]
-            .spacing(12)
+    // Chapters card (parsed from description timestamps)
+    let chapters_panel: Element<'a, Message> = if chapters.is_empty() {
+        Space::new().height(0).into()
+    } else {
+        let mut ch_row = row![].spacing(8);
+        for ch in chapters.iter().take(18) {
+            ch_row = ch_row.push(
+                button(
+                    text(format!(
+                        "{}  {}",
+                        format_duration(ch.start_seconds),
+                        truncate_text(&ch.title, 28)
+                    ))
+                    .size(11),
+                )
+                .padding([5, 10])
+                .style(outline_button_style(mode))
+                .on_press(Message::SeekAbsolute(ch.start_seconds)),
+            );
+        }
+        container(
+            column![
+                text(format!("Chapters ({})", chapters.len()))
+                    .size(14)
+                    .color(t.text_primary),
+                ch_row.wrap(),
+            ]
+            .spacing(8),
+        )
+        .padding(14)
+        .width(Length::Fill)
+        .style(card_style(mode))
+        .into()
+    };
+
+    // Real read-only YouTube comments panel (no account required)
+    let comments_panel: Element<'a, Message> = if video.is_none() {
+        Space::new().height(0).into()
+    } else {
+        let mut c_col = column![
+            text(if comments_loading {
+                "Comments (loading…)".to_string()
+            } else {
+                format!("Comments ({})", comments.len())
+            })
+            .size(15)
+            .color(t.text_primary),
+        ]
+        .spacing(10);
+
+        if comments.is_empty() && !comments_loading {
+            c_col = c_col.push(muted_text(
+                "No comments loaded or comments are disabled for this video.",
+                mode,
+                12.0,
+            ));
+        } else {
+            for c in comments.iter().take(25) {
+                let author_label = if c.is_channel_owner {
+                    format!("{} (Creator)", c.author_name)
+                } else if c.is_pinned {
+                    format!("{} (Pinned)", c.author_name)
+                } else {
+                    c.author_name.clone()
+                };
+                let meta = join_meta(&[
+                    c.published_text.as_deref(),
+                    c.like_count_text.as_deref(),
+                ]);
+                c_col = c_col.push(
+                    container(
+                        column![
+                            row![
+                                text(author_label)
+                                    .size(12)
+                                    .color(if c.is_channel_owner {
+                                        t.accent
+                                    } else {
+                                        t.text_primary
+                                    }),
+                                Space::new().width(8),
+                                muted_text(meta, mode, 11.0),
+                            ]
+                            .align_y(Alignment::Center),
+                            text(truncate_text(&c.text, 420))
+                                .size(12)
+                                .color(t.text_secondary),
+                        ]
+                        .spacing(4),
+                    )
+                    .padding(10)
+                    .width(Length::Fill)
+                    .style(elevated_style(mode)),
+                );
+            }
+        }
+
+        container(c_col)
             .padding(16)
-            .width(Length::Fill),
+            .width(Length::Fill)
+            .style(card_style(mode))
+            .into()
+    };
+
+    let main_col = scrollable(
+        column![
+            video_surface,
+            controls_box,
+            download_drawer,
+            submit_drawer,
+            meta_panel,
+            chapters_panel,
+            comments_panel
+        ]
+        .spacing(12)
+        .padding(16)
+        .width(Length::Fill),
     )
     .height(Length::Fill)
     .width(Length::FillPortion(7));

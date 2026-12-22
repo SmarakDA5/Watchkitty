@@ -2,8 +2,8 @@ package com.watchkitty.app
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,18 +20,19 @@ class PlaylistActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val p = WatchkittyCore.palette()
         val pid = intent.getStringExtra("playlist_id") ?: ""
-        val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#151B19")) }
+        val scroll = ScrollView(this).apply { setBackgroundColor(p.bg) }
         body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = (16 * resources.displayMetrics.density).toInt()
-            setPadding(p, p, p, p)
+            val pad = dp(16)
+            setPadding(pad, pad, pad, pad)
         }
         scroll.addView(body)
         setContentView(scroll)
         body.addView(TextView(this).apply {
             text = "Loading playlist…"
-            setTextColor(Color.parseColor("#C3B8A4"))
+            setTextColor(p.textSecondary)
         })
 
         WatchkittyCore.executor.execute {
@@ -43,7 +44,7 @@ class PlaylistActivity : Activity() {
                     .onFailure { err ->
                         body.addView(TextView(this).apply {
                             text = "Playlist load failed: ${err.message}"
-                            setTextColor(Color.parseColor("#C9523F"))
+                            setTextColor(p.danger)
                         })
                     }
             }
@@ -51,25 +52,32 @@ class PlaylistActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun cardBg() = StateListDrawable().apply {
+        val p = WatchkittyCore.palette()
+        addState(intArrayOf(android.R.attr.state_focused), WatchkittyCore.roundedCardDrawable(p.elevated, p.accent, dp(12).toFloat(), dp(2).coerceAtLeast(2)))
+        addState(intArrayOf(android.R.attr.state_pressed), WatchkittyCore.roundedCardDrawable(p.elevated, p.accent, dp(12).toFloat(), dp(2).coerceAtLeast(2)))
+        addState(intArrayOf(), WatchkittyCore.roundedCardDrawable(p.surface, p.border, dp(12).toFloat(), dp(1).coerceAtLeast(1)))
+    }
 
     private fun renderPlaylist(pl: JSONObject) {
+        val p = WatchkittyCore.palette()
         body.addView(TextView(this).apply {
             text = pl.optString("title", "Playlist")
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#EFE7D8"))
+            setTextColor(p.textPrimary)
         })
         val videos = pl.optJSONArray("videos") ?: JSONArray()
         body.addView(TextView(this).apply {
             text = "${videos.length()} videos"
-            setTextColor(Color.parseColor("#C3B8A4"))
+            setTextColor(p.textSecondary)
             setPadding(0, dp(4), 0, dp(12))
         })
         for (i in 0 until videos.length()) {
             val v = videos.getJSONObject(i)
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundResource(R.drawable.focus_card_bg)
+                background = cardBg()
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 isFocusable = true
                 isClickable = true
@@ -79,12 +87,13 @@ class PlaylistActivity : Activity() {
             }
             card.addView(TextView(this).apply {
                 text = "${i + 1}. ${v.optString("title")}"
-                setTextColor(Color.parseColor("#EFE7D8"))
+                setTextColor(p.textPrimary)
                 textSize = 14f
+                setTypeface(null, Typeface.BOLD)
             })
             card.addView(TextView(this).apply {
                 text = v.optString("channel_name", "")
-                setTextColor(Color.parseColor("#C3B8A4"))
+                setTextColor(p.textSecondary)
                 textSize = 12f
             })
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)

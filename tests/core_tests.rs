@@ -808,3 +808,41 @@ fn parses_stt_responses_and_proxy_routing() {
     assert!(should_proxy_url("https://www.youtube.com/api/timedtext?v=abc"));
     assert!(!should_proxy_url("https://example.com/file.mp4"));
 }
+
+#[test]
+fn parses_chapters_and_chunked_range_headers() {
+    use watchkitty::models::parse_chapters_from_description;
+    use watchkitty::player::proxy::{parse_content_range_total, parse_range_start};
+
+    let desc = r#"
+Welcome to the video!
+0:00 Intro
+(02:15) - Setup & Build
+1:03:20 Q&A
+2:00:00 Beyond duration
+"#;
+    let chapters = parse_chapters_from_description(desc, Some(4000));
+    assert_eq!(chapters.len(), 3);
+    assert_eq!(chapters[0].title, "Intro");
+    assert_eq!(chapters[0].start_seconds, 0.0);
+    assert_eq!(chapters[1].title, "Setup & Build");
+    assert_eq!(chapters[1].start_seconds, 135.0);
+    assert_eq!(chapters[2].title, "Q&A");
+    assert_eq!(chapters[2].start_seconds, 3800.0);
+
+    // Fewer than 2 chapters rejected
+    assert!(parse_chapters_from_description("0:00 Only one", Some(120)).is_empty());
+    // Must begin near start (<15s)
+    assert!(parse_chapters_from_description("1:00 Too late\n2:00 Next", Some(300)).is_empty());
+
+    assert_eq!(parse_range_start(None), None);
+    assert_eq!(parse_range_start(Some("bytes=0-")), Some((0, None)));
+    assert_eq!(parse_range_start(Some("bytes=1024-2047")), Some((1024, Some(2047))));
+    assert_eq!(parse_range_start(Some("invalid")), None);
+
+    assert_eq!(
+        parse_content_range_total("bytes 0-2097151/12345678"),
+        Some((0, 2097151, 12345678))
+    );
+    assert_eq!(parse_content_range_total("bytes */1234"), None);
+}

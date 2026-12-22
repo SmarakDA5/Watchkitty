@@ -1060,6 +1060,61 @@ pub extern "system" fn Java_com_watchkitty_app_WatchkittyCore_nativeCheckNetwork
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_watchkitty_app_WatchkittyCore_nativeGetComments(
+    mut env: JNIEnv,
+    _class: JClass,
+    video_id: JString,
+) -> jstring {
+    let vid = match get_string(&mut env, &video_id) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&env, err_json(&e)),
+    };
+    let out = with_core(|core| {
+        let list = core
+            .rt
+            .block_on(core.provider.get_comments(&vid))
+            .map_err(|e| e.to_string())?;
+        Ok(ok_json(list))
+    });
+    to_jstring(&env, out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_watchkitty_app_WatchkittyCore_nativeGetSearchSuggestions(
+    mut env: JNIEnv,
+    _class: JClass,
+    query: JString,
+) -> jstring {
+    let q = match get_string(&mut env, &query) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&env, err_json(&e)),
+    };
+    let out = with_core(|core| {
+        let list = core
+            .rt
+            .block_on(core.provider.get_search_suggestions(&q))
+            .map_err(|e| e.to_string())?;
+        Ok(ok_json(list))
+    });
+    to_jstring(&env, out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_watchkitty_app_WatchkittyCore_nativeGetShortsFeed(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_core(|core| {
+        let list = core
+            .rt
+            .block_on(core.provider.get_shorts_feed())
+            .map_err(|e| e.to_string())?;
+        Ok(ok_json(list))
+    });
+    to_jstring(&env, out)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_watchkitty_app_WatchkittyCore_nativeFetchImageBytes<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,

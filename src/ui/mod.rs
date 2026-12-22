@@ -1,18 +1,22 @@
 pub mod channel;
 pub mod home;
+pub mod icons;
 pub mod messages;
 pub mod player;
 pub mod search;
 pub mod settings;
+pub mod shorts;
 
 use crate::models::ThemeMode;
 use iced::border::Radius;
 use iced::widget::{button, container, text, Container, Text};
 use iced::{Border, Color, Element, Theme};
 
-/// Retro Watchkitty palette sampled directly from the Kitty app icon:
-/// terracotta frame (#AB503E), mint-sage screen (#7CBBB3 / #64AC94),
-/// charcoal-pine silhouette (#151B19 / #293430), cream dot (#C3B8A4 / #EFE7D8), espresso ink (#4C2C1D).
+/// Warm retro Watchkitty palette inspired by the Kitty icon and design mockups:
+/// - Terracotta frame / active pill: #AB503E
+/// - Mint-sage brand highlight: #7CBBB3 / #64AC94
+/// - Dark espresso-charcoal background: #131210 / #1A1815 / #231F1B
+/// - Vintage parchment cream light background: #F4EEE2 / #FAF5EA / #ECE3D2
 #[derive(Debug, Clone, Copy)]
 pub struct PaletteTokens {
     pub bg: Color,
@@ -27,6 +31,8 @@ pub struct PaletteTokens {
     pub accent_hover: Color,
     pub accent_text: Color,
     pub frame: Color,
+    pub frame_hover: Color,
+    pub frame_text: Color,
     pub danger: Color,
     pub success: Color,
     pub warning: Color,
@@ -36,38 +42,42 @@ impl PaletteTokens {
     pub fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Dark => Self {
-                bg: Color::from_rgb(0.082, 0.106, 0.098),               // #151B19 deep warm charcoal-pine
-                surface: Color::from_rgb(0.118, 0.149, 0.137),          // #1E2623 dark sage-slate
-                surface_elevated: Color::from_rgb(0.161, 0.204, 0.188), // #293430 cat-shadow card
-                surface_hover: Color::from_rgb(0.208, 0.263, 0.243),    // #35433E
-                border: Color::from_rgb(0.369, 0.220, 0.180),           // #5E382E muted terracotta
-                text_primary: Color::from_rgb(0.937, 0.906, 0.847),     // #EFE7D8 warm cream parchment
-                text_secondary: Color::from_rgb(0.765, 0.722, 0.643),   // #C3B8A4 icon cream dot
-                text_muted: Color::from_rgb(0.561, 0.620, 0.588),       // #8F9E96 muted sage
-                accent: Color::from_rgb(0.486, 0.733, 0.702),           // #7CBBB3 icon mint-sage
-                accent_hover: Color::from_rgb(0.392, 0.675, 0.580),     // #64AC94 deeper mint
-                accent_text: Color::from_rgb(0.082, 0.106, 0.098),      // #151B19
-                frame: Color::from_rgb(0.671, 0.314, 0.243),            // #AB503E icon terracotta
-                danger: Color::from_rgb(0.788, 0.322, 0.247),           // #C9523F retro rust-red
-                success: Color::from_rgb(0.392, 0.675, 0.580),          // #64AC94 icon mint-green
-                warning: Color::from_rgb(0.851, 0.627, 0.357),          // #D9A05B retro ochre
+                bg: Color::from_rgb(0.075, 0.071, 0.063),               // #131210 warm espresso-black
+                surface: Color::from_rgb(0.102, 0.094, 0.082),          // #1A1815 sidebar & cards
+                surface_elevated: Color::from_rgb(0.137, 0.122, 0.106), // #231F1B elevated card
+                surface_hover: Color::from_rgb(0.180, 0.161, 0.141),    // #2E2924
+                border: Color::from_rgb(0.361, 0.212, 0.173),           // #5C362C subtle terracotta border
+                text_primary: Color::from_rgb(0.941, 0.910, 0.855),     // #F0E8DA warm cream
+                text_secondary: Color::from_rgb(0.722, 0.675, 0.600),   // #B8AC99 cream dot
+                text_muted: Color::from_rgb(0.553, 0.525, 0.486),       // #8D867C
+                accent: Color::from_rgb(0.486, 0.733, 0.702),           // #7CBBB3 mint-sage
+                accent_hover: Color::from_rgb(0.392, 0.675, 0.580),     // #64AC94
+                accent_text: Color::from_rgb(0.075, 0.071, 0.063),
+                frame: Color::from_rgb(0.671, 0.314, 0.243),            // #AB503E terracotta
+                frame_hover: Color::from_rgb(0.745, 0.365, 0.286),      // #BE5D49
+                frame_text: Color::from_rgb(0.969, 0.945, 0.898),       // #FAF5EA
+                danger: Color::from_rgb(0.824, 0.314, 0.247),           // #D2503F
+                success: Color::from_rgb(0.392, 0.675, 0.580),          // #64AC94
+                warning: Color::from_rgb(0.851, 0.627, 0.357),          // #D9A05B
             },
             ThemeMode::Light => Self {
-                bg: Color::from_rgb(0.929, 0.898, 0.835),               // #EDE5D5 warm vintage paper
-                surface: Color::from_rgb(0.969, 0.945, 0.898),          // #F7F1E5 cream card
-                surface_elevated: Color::from_rgb(0.886, 0.843, 0.765), // #E2D7C3 cream dot tint
-                surface_hover: Color::from_rgb(0.839, 0.788, 0.690),    // #D6C9B0
-                border: Color::from_rgb(0.671, 0.314, 0.243),           // #AB503E icon terracotta
-                text_primary: Color::from_rgb(0.169, 0.114, 0.086),     // #2B1D16 espresso ink
-                text_secondary: Color::from_rgb(0.298, 0.173, 0.114),   // #4C2C1D icon "Kitty" ink
-                text_muted: Color::from_rgb(0.431, 0.353, 0.306),       // #6E5A4E warm sepia
-                accent: Color::from_rgb(0.671, 0.314, 0.243),           // #AB503E icon terracotta
-                accent_hover: Color::from_rgb(0.557, 0.243, 0.180),     // #8E3E2E
-                accent_text: Color::from_rgb(0.969, 0.945, 0.898),      // #F7F1E5
-                frame: Color::from_rgb(0.671, 0.314, 0.243),            // #AB503E
-                danger: Color::from_rgb(0.659, 0.196, 0.149),           // #A83226
-                success: Color::from_rgb(0.231, 0.478, 0.412),          // #3B7A69
-                warning: Color::from_rgb(0.722, 0.471, 0.165),          // #B8782A
+                bg: Color::from_rgb(0.957, 0.933, 0.886),               // #F4EEE2 vintage paper
+                surface: Color::from_rgb(0.980, 0.961, 0.918),          // #FAF5EA warm cream card
+                surface_elevated: Color::from_rgb(0.925, 0.890, 0.824), // #ECE3D2 elevated cream
+                surface_hover: Color::from_rgb(0.882, 0.835, 0.745),    // #E1D5BE
+                border: Color::from_rgb(0.718, 0.447, 0.369),           // #B7725E soft terracotta
+                text_primary: Color::from_rgb(0.149, 0.102, 0.078),     // #261A14 espresso ink
+                text_secondary: Color::from_rgb(0.353, 0.267, 0.216),   // #5A4437 warm sepia
+                text_muted: Color::from_rgb(0.494, 0.412, 0.353),       // #7E695A
+                accent: Color::from_rgb(0.247, 0.522, 0.455),           // #3F8574 deep mint
+                accent_hover: Color::from_rgb(0.200, 0.435, 0.376),
+                accent_text: Color::from_rgb(0.980, 0.961, 0.918),
+                frame: Color::from_rgb(0.671, 0.314, 0.243),            // #AB503E terracotta
+                frame_hover: Color::from_rgb(0.569, 0.243, 0.180),      // #913E2E
+                frame_text: Color::from_rgb(0.980, 0.961, 0.918),
+                danger: Color::from_rgb(0.690, 0.200, 0.149),
+                success: Color::from_rgb(0.231, 0.478, 0.412),
+                warning: Color::from_rgb(0.722, 0.471, 0.165),
             },
         }
     }
@@ -78,14 +88,14 @@ pub fn iced_theme(mode: ThemeMode) -> Theme {
     let palette = iced::theme::Palette {
         background: t.bg,
         text: t.text_primary,
-        primary: t.accent,
+        primary: t.frame,
         success: t.success,
         warning: t.warning,
         danger: t.danger,
     };
     let name = match mode {
-        ThemeMode::Dark => "Watchkitty Dark",
-        ThemeMode::Light => "Watchkitty Light",
+        ThemeMode::Dark => "Watchkitty Retro Dark",
+        ThemeMode::Light => "Watchkitty Retro Light",
     };
     Theme::custom(name.to_string(), palette)
 }
@@ -97,7 +107,7 @@ pub fn card_style(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: t.border,
             width: 1.0,
-            radius: Radius::from(10.0),
+            radius: Radius::from(12.0),
         },
         text_color: Some(t.text_primary),
         ..Default::default()
@@ -111,7 +121,7 @@ pub fn elevated_style(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: t.border,
             width: 1.0,
-            radius: Radius::from(8.0),
+            radius: Radius::from(10.0),
         },
         text_color: Some(t.text_primary),
         ..Default::default()
@@ -136,13 +146,13 @@ pub fn primary_button_style(mode: ThemeMode) -> impl Fn(&Theme, button::Status) 
     let t = PaletteTokens::for_mode(mode);
     move |_theme, status| {
         let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => t.accent_hover,
+            button::Status::Hovered | button::Status::Pressed => t.frame_hover,
             button::Status::Disabled => t.surface_elevated,
-            button::Status::Active => t.accent,
+            button::Status::Active => t.frame,
         };
         let tc = match status {
             button::Status::Disabled => t.text_muted,
-            _ => t.accent_text,
+            _ => t.frame_text,
         };
         button::Style {
             background: Some(bg.into()),
@@ -181,6 +191,7 @@ pub fn ghost_button_style(mode: ThemeMode) -> impl Fn(&Theme, button::Status) ->
     }
 }
 
+/// Mockup-faithful nav button: solid terracotta fill (`#AB503E`) when active!
 pub fn nav_button_style(
     mode: ThemeMode,
     active: bool,
@@ -188,7 +199,11 @@ pub fn nav_button_style(
     let t = PaletteTokens::for_mode(mode);
     move |_theme, status| {
         let bg = if active {
-            t.surface_elevated
+            if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                t.frame_hover
+            } else {
+                t.frame
+            }
         } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
             t.surface_hover
         } else {
@@ -196,11 +211,11 @@ pub fn nav_button_style(
         };
         button::Style {
             background: Some(bg.into()),
-            text_color: if active { t.accent } else { t.text_primary },
+            text_color: if active { t.frame_text } else { t.text_primary },
             border: Border {
-                color: if active { t.frame } else { Color::TRANSPARENT },
-                width: if active { 1.5 } else { 0.0 },
-                radius: Radius::from(6.0),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: Radius::from(10.0),
             },
             ..Default::default()
         }
@@ -215,13 +230,13 @@ pub fn toggle_button_style(
     move |_theme, status| {
         if active {
             let bg = match status {
-                button::Status::Hovered | button::Status::Pressed => t.accent_hover,
+                button::Status::Hovered | button::Status::Pressed => t.frame_hover,
                 button::Status::Disabled => t.surface_elevated,
-                button::Status::Active => t.accent,
+                button::Status::Active => t.frame,
             };
             let tc = match status {
                 button::Status::Disabled => t.text_muted,
-                _ => t.accent_text,
+                _ => t.frame_text,
             };
             button::Style {
                 background: Some(bg.into()),
@@ -302,14 +317,28 @@ pub fn outline_button_style(mode: ThemeMode) -> impl Fn(&Theme, button::Status) 
     }
 }
 
+pub fn pill_style(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    let t = PaletteTokens::for_mode(mode);
+    move |_theme| container::Style {
+        background: Some(t.surface_elevated.into()),
+        border: Border {
+            color: t.border,
+            width: 1.0,
+            radius: Radius::from(999.0),
+        },
+        text_color: Some(t.text_secondary),
+        ..Default::default()
+    }
+}
+
 pub fn badge<'a, M: 'a>(label: String, mode: ThemeMode) -> Container<'a, M> {
     let t = PaletteTokens::for_mode(mode);
     container(text(label).size(11).color(t.text_primary))
         .padding([2, 7])
         .style(move |_| container::Style {
-            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.72).into()),
+            background: Some(Color::from_rgba(0.05, 0.04, 0.03, 0.80).into()),
             border: Border {
-                radius: Radius::from(4.0),
+                radius: Radius::from(5.0),
                 ..Default::default()
             },
             text_color: Some(Color::WHITE),
@@ -339,6 +368,18 @@ pub fn thumbnail_box<'a, M: 'a>(
     height: f32,
     mode: ThemeMode,
 ) -> Element<'a, M> {
+    progress_thumbnail_box(handle, duration, None, width, height, mode)
+}
+
+/// Thumbnail with optional resume progress bar (0.0..=1.0) along bottom edge.
+pub fn progress_thumbnail_box<'a, M: 'a>(
+    handle: Option<iced::widget::image::Handle>,
+    duration: &str,
+    progress_fraction: Option<f32>,
+    width: f32,
+    height: f32,
+    mode: ThemeMode,
+) -> Element<'a, M> {
     let t = PaletteTokens::for_mode(mode);
     let media: Element<'a, M> = if let Some(h) = handle {
         iced::widget::image(h)
@@ -355,7 +396,7 @@ pub fn thumbnail_box<'a, M: 'a>(
             .style(move |_| container::Style {
                 background: Some(t.surface_elevated.into()),
                 border: Border {
-                    radius: Radius::from(6.0),
+                    radius: Radius::from(8.0),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -363,15 +404,47 @@ pub fn thumbnail_box<'a, M: 'a>(
             .into()
     };
 
-    if duration.is_empty() {
-        media
-    } else {
+    let mut stack = iced::widget::stack![media];
+
+    if !duration.is_empty() {
         let overlay = container(badge(duration.to_string(), mode))
             .width(width)
             .height(height)
             .align_x(iced::alignment::Horizontal::Right)
             .align_y(iced::alignment::Vertical::Bottom)
-            .padding(6);
-        iced::widget::stack![media, overlay].into()
+            .padding(if progress_fraction.is_some() {
+                iced::Padding {
+                    top: 6.0,
+                    right: 6.0,
+                    bottom: 9.0,
+                    left: 6.0,
+                }
+            } else {
+                iced::Padding::from(6.0)
+            });
+        stack = stack.push(overlay);
     }
+
+    if let Some(frac) = progress_fraction {
+        let f = frac.clamp(0.03, 1.0);
+        let track = container(iced::widget::Space::new().width(width).height(3.0)).style(|_| {
+            container::Style {
+                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.55).into()),
+                ..Default::default()
+            }
+        });
+        let fill = container(iced::widget::Space::new().width(width * f).height(3.0)).style(
+            move |_| container::Style {
+                background: Some(t.frame.into()),
+                ..Default::default()
+            },
+        );
+        let bar_layer = container(iced::widget::stack![track, fill])
+            .width(width)
+            .height(height)
+            .align_y(iced::alignment::Vertical::Bottom);
+        stack = stack.push(bar_layer);
+    }
+
+    stack.into()
 }

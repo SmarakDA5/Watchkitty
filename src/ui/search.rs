@@ -18,6 +18,7 @@ pub fn view<'a>(
     voice_recording: bool,
     voice_transcribing: bool,
     voice_status: Option<&'a str>,
+    suggestions: &'a [String],
     error: Option<&'a str>,
     results: Option<&'a SearchResults>,
     subscribed_ids: &'a HashSet<String>,
@@ -333,10 +334,35 @@ pub fn view<'a>(
         );
     }
 
+    let mut sug_row = row![].spacing(6);
+    if !suggestions.is_empty() && results.is_none() {
+        for s in suggestions.iter().take(6) {
+            sug_row = sug_row.push(
+                button(text(s).size(12))
+                    .padding([5, 11])
+                    .style(outline_button_style(mode))
+                    .on_press(Message::SearchSubmitted(s.clone())),
+            );
+        }
+    } else if !suggestions.is_empty() && query.trim().len() >= 2 {
+        for s in suggestions.iter().take(6) {
+            if s.eq_ignore_ascii_case(query.trim()) {
+                continue;
+            }
+            sug_row = sug_row.push(
+                button(text(s).size(11))
+                    .padding([4, 10])
+                    .style(outline_button_style(mode))
+                    .on_press(Message::SearchSubmitted(s.clone())),
+            );
+        }
+    }
+
     let content = column![
         row![input, voice_btn, action_btn]
             .spacing(10)
             .align_y(Alignment::Center),
+        sug_row.wrap(),
         tabs,
         body,
     ]

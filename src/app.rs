@@ -5,10 +5,10 @@ use crate::config::{AppPaths, APP_NAME};
 use crate::database::Database;
 use crate::downloader::{build_download_plan, execute_download};
 use crate::models::{
-    ChannelDetails, DownloadEntry, DownloadMode, FilterListEntry, GestureAction,
-    PlaylistDetails, QualityPreset, ResolvedStreams, SavedVideo, ScrollGesture, SearchFilter,
-    SearchResults, SubscriptionEntry, ThemeMode, UserPreferences, VideoDetails, VideoSummary,
-    WatchHistoryEntry,
+    format_duration, parse_chapters_from_description, ChannelDetails, DownloadEntry, DownloadMode,
+    FilterListEntry, GestureAction, PlaylistDetails, QualityPreset, ResolvedStreams, SavedVideo,
+    ScrollGesture, SearchFilter, SearchResults, SubscriptionEntry, ThemeMode, UserPreferences,
+    VideoChapter, VideoComment, VideoDetails, VideoSummary, WatchHistoryEntry,
 };
 use crate::player::controller::{ControllerTickAction, PlaybackController};
 use crate::player::mpv::LibMpvPlayer;
@@ -17,8 +17,9 @@ use crate::sponsorblock::api::SponsorBlockClient;
 use crate::sponsorblock::{CategoryPreference, SponsorBlockPreferences, SponsorCategory};
 use crate::ui::messages::{ChannelTab, DbSnapshot, Message, Route};
 use crate::ui::{
-    channel, home, iced_theme, nav_button_style, outline_button_style, player,
-    primary_button_style, search, settings, sidebar_style, truncate_text, PaletteTokens,
+    channel, home, iced_theme, icons, nav_button_style, outline_button_style, pill_style, player,
+    primary_button_style, search, settings, shorts, sidebar_style, thumbnail_box, truncate_text,
+    PaletteTokens,
 };
 use crate::youtube::fetch_filtered_bytes;
 use crate::youtube::innertube::InnerTubeProvider;
@@ -26,7 +27,7 @@ use crate::youtube::metadata::summary_from_details;
 use crate::youtube::provider::{ProviderError, YouTubeProvider};
 use crate::youtube::search::SearchCanceller;
 use iced::keyboard::{self, key::Named, Key};
-use iced::widget::{button, column, container, row, text, Space};
+use iced::widget::{button, column, container, row, text, text_input, Space};
 use iced::window;
 use iced::{Alignment, Element, Event, Length, Subscription, Task, Theme};
 use std::collections::{HashMap, HashSet};
@@ -78,6 +79,19 @@ pub struct WatchkittyApp {
     voice_recording: bool,
     voice_transcribing: bool,
     voice_status: Option<String>,
+    search_suggestions: Vec<String>,
+
+    // Shorts state
+    shorts_feed: Vec<VideoSummary>,
+    shorts_index: usize,
+    shorts_loading: bool,
+    shorts_error: Option<String>,
+
+    // Comments, chapters & local likes
+    current_chapters: Vec<VideoChapter>,
+    current_comments: Vec<VideoComment>,
+    comments_loading: bool,
+    liked_ids: HashSet<String>,
 
     // Video page state
     current_details: Option<VideoDetails>,
@@ -224,6 +238,15 @@ impl WatchkittyApp {
             voice_recording: false,
             voice_transcribing: false,
             voice_status: None,
+            search_suggestions: Vec::new(),
+            shorts_feed: Vec::new(),
+            shorts_index: 0,
+            shorts_loading: false,
+            shorts_error: None,
+            current_chapters: Vec::new(),
+            current_comments: Vec::new(),
+            comments_loading: false,
+            liked_ids: HashSet::new(),
             current_details: None,
             stream_generation: 0,
             streams_loading: false,
@@ -299,7 +322,7 @@ impl WatchkittyApp {
         if matches!(
             self.snapshot.status,
             PlaybackStatus::Playing | PlaybackStatus::Buffering | PlaybackStatus::Loading
-        ) && self.route == Route::Player
+        ) && matches!(self.route, Route::Player | Route::Shorts)
             && !self.prefs.audio_only_mode
         {
             let frames =
@@ -317,7 +340,7 @@ impl WatchkittyApp {
                 Task::none()
             }
             Message::Navigate(route) => {
-                if route != Route::Player {
+                if route != Route::Player && route != Route::Shorts {
                     if self.fullscreen {
                         self.fullscreen = false;
                     }
@@ -326,7 +349,11 @@ impl WatchkittyApp {
                         let _ = self.controller.player().set_paused(true);
                     }
                 }
+                let need_shorts = route == Route::Shorts && self.shorts_feed.is_empty() && !self.shorts_loading;
                 self.route = route;
+                if need_shorts {
+                    return self.update(Message::LoadShorts);
+                }
                 Task::none()
             }
             Message::ToggleFullscreen => {
@@ -432,7 +459,11 @@ impl WatchkittyApp {
                             ));
                         }
                         ControllerTickAction::PlaybackEnded { video_id: _ } => {
-                            if self.prefs.autoplay_next {
+                            if self.route == Route::Shorts {
+                                // Loop current Short smoothly
+                                let _ = self.controller.player().seek_absolute(0.0);
+                                let _ = self.controller.player().set_paused(false);
+                            } else if self.prefs.autoplay_next {
                                 if let Some(next_task) = self.advance_queue_or_related() {
                                     tasks.push(next_task);
                                 }
@@ -446,7 +477,30 @@ impl WatchkittyApp {
 
             // --- Search ---
             Message::SearchInputChanged(q) => {
-                self.search_query = q;
+                self.search_query = q.clone();
+                if q.trim().len() >= 2 {
+                    let provider = Arc::clone(&self.provider);
+                    let q_async = q.clone();
+                    return Task::perform(
+                        async move {
+                            provider
+                                .get_search_suggestions(&q_async)
+                                .await
+                                .map_err(|e| e.to_string())
+                        },
+                        move |res| Message::SearchSuggestionsLoaded(q.clone(), res),
+                    );
+                } else {
+                    self.search_suggestions.clear();
+                }
+                Task::none()
+            }
+            Message::SearchSuggestionsLoaded(q, res) => {
+                if q == self.search_query {
+                    if let Ok(list) = res {
+                        self.search_suggestions = list;
+                    }
+                }
                 Task::none()
             }
             Message::SearchSubmitted(raw_q) => {
@@ -657,6 +711,84 @@ impl WatchkittyApp {
                 }
                 Task::none()
             }
+            Message::LoadShorts => {
+                self.shorts_loading = true;
+                self.shorts_error = None;
+                let provider = Arc::clone(&self.provider);
+                Task::perform(
+                    async move {
+                        provider
+                            .get_shorts_feed()
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ShortsLoaded,
+                )
+            }
+            Message::ShortsLoaded(res) => {
+                self.shorts_loading = false;
+                match res {
+                    Ok(list) => {
+                        self.shorts_feed = list;
+                        self.shorts_index = 0;
+                        if self.route == Route::Shorts {
+                            if let Some(first) = self.shorts_feed.first().cloned() {
+                                return self.start_short_playback(first);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.shorts_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::ShortNext => {
+                if !self.shorts_feed.is_empty() {
+                    self.shorts_index = (self.shorts_index + 1) % self.shorts_feed.len();
+                    let next = self.shorts_feed[self.shorts_index].clone();
+                    return self.start_short_playback(next);
+                }
+                Task::none()
+            }
+            Message::ShortPrev => {
+                if !self.shorts_feed.is_empty() {
+                    self.shorts_index = if self.shorts_index == 0 {
+                        self.shorts_feed.len() - 1
+                    } else {
+                        self.shorts_index - 1
+                    };
+                    let prev = self.shorts_feed[self.shorts_index].clone();
+                    return self.start_short_playback(prev);
+                }
+                Task::none()
+            }
+            Message::CommentsLoaded(vid, res) => {
+                let is_cur = self
+                    .current_details
+                    .as_ref()
+                    .map(|d| d.id == vid)
+                    .unwrap_or(false);
+                if is_cur {
+                    self.comments_loading = false;
+                    if let Ok(list) = res {
+                        self.current_comments = list;
+                    }
+                }
+                Task::none()
+            }
+            Message::CopyVideoLink(vid) => {
+                let url = format!("https://youtu.be/{vid}");
+                copy_to_clipboard(&url);
+                self.settings_banner = Some(format!("Copied link: {url}"));
+                Task::none()
+            }
+            Message::ToggleLocalLike(vid) => {
+                if !self.liked_ids.remove(&vid) {
+                    self.liked_ids.insert(vid);
+                }
+                Task::none()
+            }
             Message::VideoDetailsLoaded(vid, res) => {
                 let is_current = self
                     .controller
@@ -683,6 +815,10 @@ impl WatchkittyApp {
                                 .filter_map(|v| v.thumbnail_url.clone())
                                 .take(16)
                                 .collect();
+                            self.current_chapters = parse_chapters_from_description(
+                                &details.description,
+                                details.duration_seconds,
+                            );
                             self.current_details = Some(details);
                             for u in rel_urls {
                                 tasks.push(self.queue_thumbnail(u));
@@ -1651,6 +1787,12 @@ impl WatchkittyApp {
         let mode = self.prefs.theme;
         let t = PaletteTokens::for_mode(mode);
 
+        let is_liked = self
+            .controller
+            .current_video()
+            .map(|v| self.liked_ids.contains(&v.id))
+            .unwrap_or(false);
+
         let content: Element<'_, Message> = match &self.route {
             Route::Home => home::view(
                 mode,
@@ -1658,6 +1800,19 @@ impl WatchkittyApp {
                 &self.saved,
                 &self.subscriptions,
                 &self.thumbnails,
+            ),
+            Route::Shorts => shorts::view(
+                mode,
+                &self.shorts_feed,
+                self.shorts_index,
+                self.shorts_loading,
+                self.shorts_error.as_deref(),
+                &self.snapshot,
+                self.controller.player().frame_buffer(),
+                self.frame_revision,
+                self.prefs.audio_only_mode,
+                &self.prefs.gesture_config,
+                &self.saved_ids,
             ),
             Route::Search => search::view(
                 mode,
@@ -1667,6 +1822,7 @@ impl WatchkittyApp {
                 self.voice_recording,
                 self.voice_transcribing,
                 self.voice_status.as_deref(),
+                &self.search_suggestions,
                 self.search_error.as_deref(),
                 self.search_results.as_ref(),
                 &self.subscribed_ids,
@@ -1710,6 +1866,10 @@ impl WatchkittyApp {
                 &self.prefs.gesture_config,
                 self.download_menu_open,
                 self.download_status.as_deref(),
+                is_liked,
+                &self.current_chapters,
+                &self.current_comments,
+                self.comments_loading,
                 &self.thumbnails,
             ),
             Route::Queue => channel::view_queue(
@@ -1760,49 +1920,142 @@ impl WatchkittyApp {
                 .into();
         }
 
-        // Persistent Mini-Player bar for Background Play when browsing other pages.
+        let ad_stats = self.adblock.stats();
+
+        // Persistent Mockup-style Top Header Bar with global search, mic, and status pills
+        let top_bar = container(
+            row![
+                text_input("Search videos, channels, playlists…", &self.search_query)
+                    .padding([8, 12])
+                    .size(13)
+                    .on_input(Message::SearchInputChanged)
+                    .on_submit(Message::SearchSubmitted(self.search_query.clone()))
+                    .width(Length::FillPortion(5)),
+                button(icons::search(t.frame_text, 16.0))
+                    .padding([8, 12])
+                    .style(primary_button_style(mode))
+                    .on_press(Message::SearchSubmitted(self.search_query.clone())),
+                button(icons::mic(
+                    if self.voice_recording {
+                        t.danger
+                    } else {
+                        t.text_primary
+                    },
+                    16.0,
+                ))
+                .padding([8, 10])
+                .style(outline_button_style(mode))
+                .on_press(Message::ToggleVoiceSearch),
+                Space::new().width(Length::FillPortion(1)),
+                container(
+                    text(if self.init_error.is_some() {
+                        "mpv offline"
+                    } else {
+                        "libmpv ready"
+                    })
+                    .size(11)
+                    .color(if self.init_error.is_some() {
+                        t.danger
+                    } else {
+                        t.success
+                    }),
+                )
+                .padding([5, 10])
+                .style(pill_style(mode)),
+                container(
+                    text(format!(
+                        "Filter: {} rules, Blocked: {}",
+                        ad_stats.loaded_rules, ad_stats.blocked_requests
+                    ))
+                    .size(11)
+                    .color(t.text_secondary),
+                )
+                .padding([5, 10])
+                .style(pill_style(mode)),
+                button(icons::settings(t.text_primary, 16.0))
+                    .padding([7, 9])
+                    .style(outline_button_style(mode))
+                    .on_press(Message::Navigate(Route::Settings)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([10, 20])
+        .width(Length::Fill)
+        .style(sidebar_style(mode));
+
+        // Persistent Mini-Player bar (mockups 3 & 4) for Background Play when browsing other pages.
         let main_area: Element<'_, Message> =
-            if self.route != Route::Player && self.controller.current_video().is_some() {
+            if !matches!(self.route, Route::Player | Route::Shorts)
+                && self.controller.current_video().is_some()
+            {
                 if let Some(cv) = self.controller.current_video() {
                     let is_playing = self.snapshot.status == PlaybackStatus::Playing;
+                    let thumb = cv
+                        .thumbnail_url
+                        .as_ref()
+                        .and_then(|u| self.thumbnails.get(u))
+                        .cloned();
                     let mini = container(
                         row![
+                            button(thumbnail_box(thumb, "", 64.0, 36.0, mode))
+                                .padding(0)
+                                .style(crate::ui::ghost_button_style(mode))
+                                .on_press(Message::Navigate(Route::Player)),
                             column![
-                                text(truncate_text(&cv.title, 54))
+                                text(truncate_text(&cv.title, 46))
                                     .size(13)
                                     .color(t.text_primary),
-                                text(if self.prefs.audio_only_mode {
-                                    "Background play · Audio-only (data saver)"
-                                } else {
-                                    "Background play active"
-                                })
+                                text(format!(
+                                    "{} / {}{}",
+                                    format_duration(self.snapshot.position_seconds),
+                                    format_duration(self.snapshot.duration_seconds),
+                                    if self.prefs.audio_only_mode {
+                                        " · Audio-only"
+                                    } else {
+                                        ""
+                                    }
+                                ))
                                 .size(11)
-                                .color(t.accent),
+                                .color(t.text_secondary),
                             ]
                             .spacing(2)
                             .width(Length::Fill),
+                            button(text("Prev").size(12))
+                                .padding([6, 12])
+                                .style(primary_button_style(mode))
+                                .on_press(Message::PlayPrevInQueue),
                             button(text(if is_playing { "Pause" } else { "Play" }).size(12))
                                 .padding([6, 12])
                                 .style(primary_button_style(mode))
                                 .on_press(Message::TogglePause),
+                            button(text("Next").size(12))
+                                .padding([6, 12])
+                                .style(primary_button_style(mode))
+                                .on_press(Message::PlayNextInQueue),
+                            button(text(if self.prefs.autoplay_next {
+                                "Autoplay: ON"
+                            } else {
+                                "Autoplay: OFF"
+                            })
+                            .size(11))
+                            .padding([6, 10])
+                            .style(outline_button_style(mode))
+                            .on_press(Message::ToggleAutoplayNext(!self.prefs.autoplay_next)),
                             button(text(if self.prefs.audio_only_mode {
                                 "Video mode"
                             } else {
                                 "Audio only"
                             })
-                            .size(12))
-                            .padding([6, 12])
+                            .size(11))
+                            .padding([6, 10])
                             .style(outline_button_style(mode))
                             .on_press(Message::ToggleAudioOnlyMode),
-                            button(text("Next").size(12))
+                            button(text("Open").size(11))
                                 .padding([6, 10])
                                 .style(outline_button_style(mode))
-                                .on_press(Message::PlayNextInQueue),
-                            button(text("Open player").size(12))
-                                .padding([6, 12])
-                                .style(outline_button_style(mode))
                                 .on_press(Message::Navigate(Route::Player)),
-                            button(text("Stop").size(12))
+                            button(text("Stop").size(11))
                                 .padding([6, 10])
                                 .style(outline_button_style(mode))
                                 .on_press(Message::StopPlayback),
@@ -1814,99 +2067,93 @@ impl WatchkittyApp {
                     .width(Length::Fill)
                     .style(crate::ui::elevated_style(mode));
 
-                    column![content, mini]
+                    column![top_bar, content, mini]
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .into()
                 } else {
-                    content
+                    column![top_bar, content]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
                 }
             } else {
-                content
+                column![top_bar, content]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
             };
 
         let queue_label = format!("Queue ({})", self.active_playlist_queue.len());
-        let nav_item = |label: String, target: Route| {
+        let icon_color = |active: bool| {
+            if active {
+                t.frame_text
+            } else {
+                t.text_secondary
+            }
+        };
+        let nav_item_with_icon = |icon_el: iced::widget::svg::Svg<'static>, label: String, target: Route| {
             let active = std::mem::discriminant(&self.route) == std::mem::discriminant(&target);
-            button(text(label).size(13))
-                .padding([9, 14])
-                .width(Length::Fill)
-                .style(nav_button_style(mode, active))
-                .on_press(Message::Navigate(target))
+            button(
+                row![icon_el, text(label).size(13)]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+            )
+            .padding([9, 12])
+            .width(Length::Fill)
+            .style(nav_button_style(mode, active))
+            .on_press(Message::Navigate(target))
         };
 
-        let ad_stats = self.adblock.stats();
         let sidebar = container(
             column![
                 row![
                     container(
                         iced::widget::image(self.app_icon.clone())
-                            .width(36)
-                            .height(36)
+                            .width(38)
+                            .height(38)
                             .content_fit(iced::ContentFit::Cover),
                     )
                     .style(move |_| container::Style {
                         border: iced::Border {
                             color: t.frame,
                             width: 1.5,
-                            radius: iced::border::Radius::from(6.0),
+                            radius: iced::border::Radius::from(7.0),
                         },
                         ..Default::default()
                     }),
                     column![
-                        text(APP_NAME).size(18).color(t.text_primary),
-                        text("Retro media client").size(11).color(t.accent),
+                        text(APP_NAME).size(18).color(t.accent),
+                        text("Retro media client").size(10).color(t.text_muted),
                     ]
                     .spacing(1),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center)
-                .padding([4, 6]),
+                .padding([4, 4]),
+                Space::new().height(12),
+                nav_item_with_icon(icons::home(icon_color(self.route == Route::Home), 17.0), "Home".to_string(), Route::Home),
+                nav_item_with_icon(icons::shorts(icon_color(self.route == Route::Shorts), 17.0), "Shorts".to_string(), Route::Shorts),
+                nav_item_with_icon(icons::search(icon_color(self.route == Route::Search), 17.0), "Search".to_string(), Route::Search),
+                nav_item_with_icon(icons::player(icon_color(self.route == Route::Player), 17.0), "Player".to_string(), Route::Player),
+                nav_item_with_icon(icons::queue(icon_color(self.route == Route::Queue), 17.0), queue_label, Route::Queue),
                 Space::new().height(10),
-                nav_item("Home".to_string(), Route::Home),
-                nav_item("Search".to_string(), Route::Search),
-                nav_item("Player".to_string(), Route::Player),
-                nav_item(queue_label, Route::Queue),
-                Space::new().height(8),
                 text("LIBRARY").size(10).color(t.text_muted),
-                nav_item("Watch history".to_string(), Route::History),
-                nav_item("Saved videos".to_string(), Route::Saved),
-                nav_item("Subscriptions".to_string(), Route::Subscriptions),
-                nav_item("Downloads".to_string(), Route::Downloads),
+                nav_item_with_icon(icons::history(icon_color(self.route == Route::History), 17.0), "Watch history".to_string(), Route::History),
+                nav_item_with_icon(icons::saved(icon_color(self.route == Route::Saved), 17.0), "Saved videos".to_string(), Route::Saved),
+                nav_item_with_icon(icons::subscriptions(icon_color(self.route == Route::Subscriptions), 17.0), "Subscriptions".to_string(), Route::Subscriptions),
+                nav_item_with_icon(icons::downloads(icon_color(self.route == Route::Downloads), 17.0), "Downloads".to_string(), Route::Downloads),
                 Space::new().height(Length::Fill),
-                container(
-                    column![
-                        text(if ad_stats.enabled {
-                            format!("Filter: {} rules", ad_stats.loaded_rules)
-                        } else {
-                            "Filter: paused".to_string()
-                        })
-                        .size(11)
-                        .color(t.text_secondary),
-                        text(format!("Blocked: {}", ad_stats.blocked_requests))
-                            .size(11)
-                            .color(t.accent),
-                        if self.init_error.is_some() {
-                            text("mpv offline").size(10).color(t.danger)
-                        } else {
-                            text("libmpv ready").size(10).color(t.success)
-                        },
-                    ]
-                    .spacing(3),
-                )
-                .padding(10)
-                .width(Length::Fill)
-                .style(crate::ui::elevated_style(mode)),
-                nav_item("Settings".to_string(), Route::Settings),
+                nav_item_with_icon(icons::settings(icon_color(self.route == Route::Settings), 17.0), "Settings".to_string(), Route::Settings),
                 button(
                     text(if mode == ThemeMode::Dark {
-                        "Switch to Light"
+                        "Switch to Light Mode"
                     } else {
-                        "Switch to Dark"
+                        "Switch to Dark Mode"
                     })
                     .size(12)
                 )
-                .padding([7, 12])
+                .padding([8, 12])
                 .width(Length::Fill)
                 .style(outline_button_style(mode))
                 .on_press(Message::SetTheme(match mode {
@@ -1914,10 +2161,10 @@ impl WatchkittyApp {
                     ThemeMode::Light => ThemeMode::Dark,
                 })),
             ]
-            .spacing(6)
+            .spacing(5)
             .padding(14),
         )
-        .width(210)
+        .width(214)
         .height(Length::Fill)
         .style(sidebar_style(mode));
 
@@ -1961,6 +2208,17 @@ impl WatchkittyApp {
     }
 
     fn handle_shortcut(&mut self, key: Key, _modifiers: keyboard::Modifiers) -> Task<Message> {
+        if self.route == Route::Shorts {
+            return match key {
+                Key::Named(Named::ArrowDown) => self.update(Message::ShortNext),
+                Key::Named(Named::ArrowUp) => self.update(Message::ShortPrev),
+                Key::Named(Named::Space) => self.update(Message::TogglePause),
+                Key::Character(ref ch) if ch.eq_ignore_ascii_case("m") => {
+                    self.update(Message::ToggleMute)
+                }
+                _ => Task::none(),
+            };
+        }
         if self.route != Route::Player {
             return Task::none();
         }
@@ -2010,6 +2268,9 @@ impl WatchkittyApp {
         self.streams_loading = true;
         self.stream_error = None;
         self.description_expanded = false;
+        self.current_chapters.clear();
+        self.current_comments.clear();
+        self.comments_loading = true;
         self.current_details = None;
         self.submit_drawer_open = false;
         self.submit_status = None;
@@ -2097,6 +2358,7 @@ impl WatchkittyApp {
 
         let provider_det = Arc::clone(&self.provider);
         let vid_d = summary.id.clone();
+        let vid_d_msg = summary.id.clone();
         tasks.push(Task::perform(
             async move {
                 provider_det
@@ -2104,7 +2366,20 @@ impl WatchkittyApp {
                     .await
                     .map_err(|e| e.to_string())
             },
-            move |res| Message::VideoDetailsLoaded(summary.id.clone(), res),
+            move |res| Message::VideoDetailsLoaded(vid_d_msg, res),
+        ));
+
+        let provider_c = Arc::clone(&self.provider);
+        let vid_c = summary.id.clone();
+        let vid_c_msg = summary.id.clone();
+        tasks.push(Task::perform(
+            async move {
+                provider_c
+                    .get_comments(&vid_c)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |res| Message::CommentsLoaded(vid_c_msg, res),
         ));
 
         if self.prefs.sponsorblock_enabled {
@@ -2133,6 +2408,69 @@ impl WatchkittyApp {
             ));
         }
 
+        Task::batch(tasks)
+    }
+
+    fn start_short_playback(&mut self, summary: VideoSummary) -> Task<Message> {
+        let vid = summary.id.clone();
+        let audio_only = self.prefs.audio_only_mode;
+        self.stream_error = None;
+        self.streams_loading = true;
+        self.stream_generation = self.stream_generation.wrapping_add(1);
+        let generation = self.stream_generation;
+        self.controller.player().set_render_size(540, 960);
+        let _ = self.controller.player().stop();
+        self.current_details = Some(VideoDetails {
+            id: summary.id.clone(),
+            title: summary.title.clone(),
+            description: String::new(),
+            channel_id: summary.channel_id.clone(),
+            channel_name: summary.channel_name.clone(),
+            channel_avatar_url: summary.channel_avatar_url.clone(),
+            subscriber_count_text: None,
+            thumbnail_url: summary.thumbnail_url.clone(),
+            duration_seconds: summary.duration_seconds,
+            view_count: None,
+            view_count_text: summary.view_count_text.clone(),
+            like_count_text: None,
+            published_text: summary.published_text.clone(),
+            upload_date: None,
+            keywords: Vec::new(),
+            is_live: false,
+            related_videos: Vec::new(),
+            captions: Vec::new(),
+        });
+        let provider_s = Arc::clone(&self.provider);
+        let vid_s = vid.clone();
+        let pref = if audio_only {
+            QualityPreset::AudioOnly
+        } else {
+            QualityPreset::P720
+        };
+        let mut tasks = vec![Task::perform(
+            async move {
+                provider_s
+                    .resolve_streams(&vid_s, pref, false)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |res| Message::StreamsResolved {
+                video_id: vid.clone(),
+                generation,
+                is_recovery: false,
+                resume_position: 0.0,
+                audio_only,
+                result: res,
+            },
+        )];
+        let db_rec = self.db.clone();
+        tasks.push(Task::perform(
+            async move {
+                let _ = db_rec.record_watch(&summary, 0.0).await;
+                load_db_snapshot(&db_rec).await
+            },
+            Message::DbRefreshed,
+        ));
         Task::batch(tasks)
     }
 
@@ -2287,3 +2625,40 @@ impl MediaPlayer for FallbackNullPlayer {
 
 #[allow(dead_code)]
 fn _assert_types(_: ResolvedStreams, _: ProviderError) {}
+
+fn copy_to_clipboard(text: &str) {
+    let val = text.to_string();
+    std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        {
+            let escaped = val.replace('\'', "''");
+            let _ = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!("Set-Clipboard -Value '{escaped}'"),
+                ])
+                .status();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::io::Write;
+            if let Ok(mut child) = std::process::Command::new("wl-copy")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .or_else(|_| {
+                    std::process::Command::new("xclip")
+                        .args(["-selection", "clipboard"])
+                        .stdin(std::process::Stdio::piped())
+                        .spawn()
+                })
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(val.as_bytes());
+                }
+                let _ = child.wait();
+            }
+        }
+    });
+}
