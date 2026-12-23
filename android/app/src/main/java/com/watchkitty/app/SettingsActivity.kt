@@ -50,6 +50,7 @@ class SettingsActivity : Activity() {
         }
         scroll.addView(body)
         setContentView(scroll)
+        WatchkittyCore.applySystemBarInsets(this, scroll, body, body)
         loadAndRender()
     }
 

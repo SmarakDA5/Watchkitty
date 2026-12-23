@@ -85,6 +85,8 @@ async fn live_search_extract_sponsorblock_and_real_mpv_playback() {
             start_seconds: 0.0,
             title: details.title.clone(),
             hwdec: false,
+            user_agent: streams.user_agent.clone(),
+            referer: streams.referer.clone(),
         })
         .expect("mpv load failed");
 
@@ -203,6 +205,8 @@ async fn live_comments_suggestions_shorts_and_regression_videos() {
                 start_seconds: 0.0,
                 title: vid.to_string(),
                 hwdec: false,
+                user_agent: streams.user_agent.clone(),
+                referer: streams.referer.clone(),
             })
             .expect("load failed");
         let start = Instant::now();

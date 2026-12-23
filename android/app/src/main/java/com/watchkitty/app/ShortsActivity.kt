@@ -2,7 +2,6 @@ package com.watchkitty.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -21,7 +20,6 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
@@ -43,8 +41,9 @@ import kotlin.math.abs
 
 /**
  * Vertical full-screen Shorts player for mobile & Android TV.
- * Supports swipe up/down (touch), D-pad Up/Down (TV remote), looping playback,
- * Like/Save/+Queue/Share/Comments/Open Full Player, and Audio-only mode.
+ * - Safe status bar / navigation bar insets (Android 15+ edge-to-edge)
+ * - Uses matched InnerTube client User-Agent & Referer headers + 403 recovery retry
+ * - Comments removed for speed & focus; swipe or D-pad Up/Down to switch Shorts
  */
 @OptIn(UnstableApi::class)
 class ShortsActivity : Activity() {
@@ -61,6 +60,7 @@ class ShortsActivity : Activity() {
     private val shorts = mutableListOf<JSONObject>()
     private var currentIndex = 0
     private val savedIds = mutableSetOf<String>()
+    private var retryAttemptedForCurrent = false
     private lateinit var gestureDetector: GestureDetector
     private var downY = 0f
 
@@ -97,7 +97,14 @@ class ShortsActivity : Activity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                showStatus("Playback error — swipe for next Short")
+                val msg = error.message ?: error.errorCodeName
+                if (!retryAttemptedForCurrent && (msg.contains("403") || msg.contains("410") || msg.contains("Response code"))) {
+                    retryAttemptedForCurrent = true
+                    showStatus("Refreshing stream…")
+                    playShortAt(currentIndex, forceRefresh = true)
+                } else {
+                    showStatus("Playback error — swipe for next Short")
+                }
             }
         })
 
@@ -113,11 +120,8 @@ class ShortsActivity : Activity() {
                 res.onSuccess { arr ->
                     shorts.clear()
                     for (i in 0 until arr.length()) shorts.add(arr.getJSONObject(i))
-                    if (shorts.isEmpty()) {
-                        showStatus("No Shorts found. Pull again later.")
-                    } else {
-                        playShortAt(0)
-                    }
+                    if (shorts.isEmpty()) showStatus("No Shorts found.")
+                    else playShortAt(0, forceRefresh = false)
                 }.onFailure { err ->
                     showStatus("Failed loading Shorts: ${err.message}")
                 }
@@ -126,15 +130,8 @@ class ShortsActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun showStatus(msg: String) {
-        statusPill.text = msg
-        statusPill.visibility = View.VISIBLE
-    }
-
-    private fun hideStatus() {
-        statusPill.visibility = View.GONE
-    }
+    private fun showStatus(msg: String) { statusPill.text = msg; statusPill.visibility = View.VISIBLE }
+    private fun hideStatus() { statusPill.visibility = View.GONE }
 
     private fun buildUi(): View {
         val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -145,14 +142,12 @@ class ShortsActivity : Activity() {
         }
         frame.addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // Top bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(8))
-            setBackgroundColor(Color.parseColor("#66000000"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(Color.parseColor("#77000000"))
         }
-        val backBtn = pillBtn("Back") { finish() }
         indexTv = TextView(this).apply {
             text = "Shorts"
             textSize = 15f
@@ -160,14 +155,13 @@ class ShortsActivity : Activity() {
             setTextColor(Color.parseColor("#F0E8DA"))
             setPadding(dp(12), 0, 0, 0)
         }
-        topBar.addView(backBtn)
+        topBar.addView(pillBtn("Back") { finish() })
         topBar.addView(indexTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         topBar.addView(pillBtn("▲") { prevShort() })
         topBar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(6), 1) })
         topBar.addView(pillBtn("▼") { nextShort() })
         frame.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
-        // Clean status pill (GONE when playing so no black square ever appears!)
         statusPill = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.parseColor("#F0E8DA"))
@@ -177,20 +171,20 @@ class ShortsActivity : Activity() {
         }
         frame.addView(statusPill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
-        // Right-side vertical action bar
+        val bottomBar = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#66000000"))
+        }
         val rightCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(6), dp(6), dp(12), dp(24))
+            setPadding(dp(6), dp(6), dp(12), dp(16))
         }
         likeBtn = pillBtn("Like") { toggleLike() }
         saveBtn = pillBtn("Save") { toggleSave() }
         val qBtn = pillBtn("+Q") {
             val cur = shorts.getOrNull(currentIndex) ?: return@pillBtn
-            val c = PlayerHolder.addToQueue(cur)
-            Toast.makeText(this, "Queued ($c)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Queued (${PlayerHolder.addToQueue(cur)})", Toast.LENGTH_SHORT).show()
         }
-        val commentsBtn = pillBtn("Comments") { openCommentsDialog() }
         val shareBtn = pillBtn("Share") {
             val cur = shorts.getOrNull(currentIndex) ?: return@pillBtn
             val send = Intent(Intent.ACTION_SEND).apply {
@@ -204,17 +198,14 @@ class ShortsActivity : Activity() {
             exo?.pause()
             startActivity(Intent(this, PlayerActivity::class.java).putExtra("video_json", cur.toString()))
         }
-        for (b in listOf(likeBtn, saveBtn, qBtn, commentsBtn, shareBtn, fullBtn)) {
+        for (b in listOf(likeBtn, saveBtn, qBtn, shareBtn, fullBtn)) {
             rightCol.addView(b)
             rightCol.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(8)) })
         }
-        frame.addView(rightCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
 
-        // Bottom info overlay
         val bottomInfo = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(96), dp(24))
-            setBackgroundColor(Color.parseColor("#55000000"))
+            setPadding(dp(14), dp(12), dp(96), dp(16))
         }
         titleTv = TextView(this).apply {
             textSize = 15f
@@ -230,8 +221,12 @@ class ShortsActivity : Activity() {
         }
         bottomInfo.addView(titleTv)
         bottomInfo.addView(channelTv)
-        frame.addView(bottomInfo, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
+        bottomBar.addView(bottomInfo, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        bottomBar.addView(rightCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
+        frame.addView(bottomBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+
+        WatchkittyCore.applySystemBarInsets(this, frame, topBar, bottomBar, forceDarkBars = true)
         return frame
     }
 
@@ -271,9 +266,10 @@ class ShortsActivity : Activity() {
         }
     }
 
-    private fun playShortAt(idx: Int) {
+    private fun playShortAt(idx: Int, forceRefresh: Boolean = false) {
         if (shorts.isEmpty()) return
         currentIndex = ((idx % shorts.size) + shorts.size) % shorts.size
+        if (!forceRefresh) retryAttemptedForCurrent = false
         val cur = shorts[currentIndex]
         val vid = cur.optString("id", "")
         indexTv.text = "Shorts · ${currentIndex + 1}/${shorts.size}"
@@ -284,19 +280,24 @@ class ShortsActivity : Activity() {
         showStatus("Loading…")
 
         WatchkittyCore.executor.execute {
-            val res = WatchkittyCore.resolveStreams(vid, "720p", false)
+            val res = WatchkittyCore.resolveStreams(vid, "720p", forceRefresh)
             uiHandler.post {
                 if (shorts.getOrNull(currentIndex)?.optString("id") != vid) return@post
                 res.onSuccess { streams ->
                     val p = exo ?: return@post
                     val vUrl = streams.optString("video_url", "")
                     val aUrl = if (streams.isNull("audio_url")) "" else streams.optString("audio_url", "")
+                    val ua = streams.optString("user_agent", "").takeIf { it.isNotEmpty() && it != "null" }
+                        ?: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+                    val ref = streams.optString("referer", "").takeIf { it.isNotEmpty() && it != "null" }
                     val dsf = DefaultHttpDataSource.Factory()
-                        .setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15")
-                        .setDefaultRequestProperties(mapOf("Referer" to "https://www.youtube.com/"))
+                        .setUserAgent(ua)
                         .setConnectTimeoutMs(15_000)
                         .setReadTimeoutMs(15_000)
                         .setAllowCrossProtocolRedirects(true)
+                    if (ref != null) {
+                        dsf.setDefaultRequestProperties(mapOf("Referer" to ref))
+                    }
                     val src = if (aUrl.isNotEmpty()) {
                         MergingMediaSource(
                             ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(Uri.parse(vUrl))),
@@ -316,8 +317,8 @@ class ShortsActivity : Activity() {
         }
     }
 
-    private fun nextShort() = playShortAt(currentIndex + 1)
-    private fun prevShort() = playShortAt(currentIndex - 1)
+    private fun nextShort() = playShortAt(currentIndex + 1, false)
+    private fun prevShort() = playShortAt(currentIndex - 1, false)
 
     private fun toggleLike() {
         val vid = shorts.getOrNull(currentIndex)?.optString("id") ?: return
@@ -333,47 +334,6 @@ class ShortsActivity : Activity() {
         saveBtn.text = if (nowSaved) "Saved" else "Save"
         WatchkittyCore.executor.execute {
             if (nowSaved) WatchkittyCore.saveVideo(cur) else WatchkittyCore.unsaveVideo(vid)
-        }
-    }
-
-    private fun openCommentsDialog() {
-        val vid = shorts.getOrNull(currentIndex)?.optString("id") ?: return
-        Toast.makeText(this, "Loading comments…", Toast.LENGTH_SHORT).show()
-        WatchkittyCore.executor.execute {
-            val arr = WatchkittyCore.getComments(vid).getOrNull() ?: JSONArray()
-            uiHandler.post {
-                val pal = WatchkittyCore.palette()
-                val sv = ScrollView(this)
-                val col = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(16), dp(12), dp(16), dp(12))
-                }
-                if (arr.length() == 0) {
-                    col.addView(TextView(this).apply { text = "No comments available."; setTextColor(pal.textSecondary) })
-                } else {
-                    for (i in 0 until arr.length()) {
-                        val c = arr.getJSONObject(i)
-                        col.addView(TextView(this).apply {
-                            text = "${c.optString("author_name")} · ${c.optString("published_text", "")}"
-                            textSize = 12f
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(pal.accent)
-                        })
-                        col.addView(TextView(this).apply {
-                            text = c.optString("text", "")
-                            textSize = 13f
-                            setTextColor(pal.textPrimary)
-                            setPadding(0, dp(2), 0, dp(10))
-                        })
-                    }
-                }
-                sv.addView(col)
-                AlertDialog.Builder(this)
-                    .setTitle("Comments (${arr.length()})")
-                    .setView(sv)
-                    .setPositiveButton("Close", null)
-                    .show()
-            }
         }
     }
 

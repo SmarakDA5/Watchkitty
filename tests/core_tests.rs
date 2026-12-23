@@ -666,6 +666,9 @@ fn controller_triggers_autoskip_and_one_shot_expired_url_recovery() {
         all_formats: vec![],
         captions: vec![],
         hls_manifest_url: None,
+        user_agent: None,
+        referer: None,
+        client_name: None,
         resolved_at_unix: 0,
         expires_at_unix: None,
     };
@@ -770,6 +773,9 @@ fn download_planner_supports_video_only_audio_only_and_video_audio() {
         ],
         captions: vec![],
         hls_manifest_url: None,
+        user_agent: None,
+        referer: None,
+        client_name: None,
         resolved_at_unix: 0,
         expires_at_unix: None,
     };

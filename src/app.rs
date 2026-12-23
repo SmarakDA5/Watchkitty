@@ -8,7 +8,7 @@ use crate::models::{
     format_duration, parse_chapters_from_description, ChannelDetails, DownloadEntry, DownloadMode,
     FilterListEntry, GestureAction, PlaylistDetails, QualityPreset, ResolvedStreams, SavedVideo,
     ScrollGesture, SearchFilter, SearchResults, SubscriptionEntry, ThemeMode, UserPreferences,
-    VideoChapter, VideoComment, VideoDetails, VideoSummary, WatchHistoryEntry,
+    VideoChapter, VideoDetails, VideoSummary, WatchHistoryEntry,
 };
 use crate::player::controller::{ControllerTickAction, PlaybackController};
 use crate::player::mpv::LibMpvPlayer;
@@ -87,11 +87,12 @@ pub struct WatchkittyApp {
     shorts_loading: bool,
     shorts_error: Option<String>,
 
-    // Comments, chapters & local likes
+    // Chapters, loops, timestamp jump, queue panel & local likes
     current_chapters: Vec<VideoChapter>,
-    current_comments: Vec<VideoComment>,
-    comments_loading: bool,
     liked_ids: HashSet<String>,
+    loop_mode: u8, // 0=Off, 1=Once, 2=Video, 3=Queue
+    jump_timestamp_input: String,
+    player_show_queue: bool,
 
     // Video page state
     current_details: Option<VideoDetails>,
@@ -244,9 +245,10 @@ impl WatchkittyApp {
             shorts_loading: false,
             shorts_error: None,
             current_chapters: Vec::new(),
-            current_comments: Vec::new(),
-            comments_loading: false,
             liked_ids: HashSet::new(),
+            loop_mode: 0,
+            jump_timestamp_input: String::new(),
+            player_show_queue: false,
             current_details: None,
             stream_generation: 0,
             streams_loading: false,
@@ -460,9 +462,23 @@ impl WatchkittyApp {
                         }
                         ControllerTickAction::PlaybackEnded { video_id: _ } => {
                             if self.route == Route::Shorts {
-                                // Loop current Short smoothly
                                 let _ = self.controller.player().seek_absolute(0.0);
                                 let _ = self.controller.player().set_paused(false);
+                            } else if self.loop_mode == 1 {
+                                self.loop_mode = 0;
+                                let _ = self.controller.player().seek_absolute(0.0);
+                                let _ = self.controller.player().set_paused(false);
+                            } else if self.loop_mode == 2 {
+                                let _ = self.controller.player().seek_absolute(0.0);
+                                let _ = self.controller.player().set_paused(false);
+                            } else if self.loop_mode == 3 && !self.active_playlist_queue.is_empty() {
+                                let next_idx = self
+                                    .active_playlist_index
+                                    .map(|i| (i + 1) % self.active_playlist_queue.len())
+                                    .unwrap_or(0);
+                                self.active_playlist_index = Some(next_idx);
+                                let next = self.active_playlist_queue[next_idx].clone();
+                                tasks.push(self.start_video(next));
                             } else if self.prefs.autoplay_next {
                                 if let Some(next_task) = self.advance_queue_or_related() {
                                     tasks.push(next_task);
@@ -763,18 +779,24 @@ impl WatchkittyApp {
                 }
                 Task::none()
             }
-            Message::CommentsLoaded(vid, res) => {
-                let is_cur = self
-                    .current_details
-                    .as_ref()
-                    .map(|d| d.id == vid)
-                    .unwrap_or(false);
-                if is_cur {
-                    self.comments_loading = false;
-                    if let Ok(list) = res {
-                        self.current_comments = list;
-                    }
+            Message::CycleLoopMode => {
+                self.loop_mode = (self.loop_mode + 1) % 4;
+                Task::none()
+            }
+            Message::TimestampJumpChanged(val) => {
+                self.jump_timestamp_input = val;
+                Task::none()
+            }
+            Message::SubmitTimestampJump => {
+                if let Some(secs) = parse_jump_timestamp(&self.jump_timestamp_input) {
+                    let dur = self.snapshot.duration_seconds;
+                    let target = if dur > 0.0 { secs.clamp(0.0, dur) } else { secs.max(0.0) };
+                    let _ = self.controller.player().seek_absolute(target);
                 }
+                Task::none()
+            }
+            Message::TogglePlayerSidebarQueue(show_q) => {
+                self.player_show_queue = show_q;
                 Task::none()
             }
             Message::CopyVideoLink(vid) => {
@@ -1868,8 +1890,17 @@ impl WatchkittyApp {
                 self.download_status.as_deref(),
                 is_liked,
                 &self.current_chapters,
-                &self.current_comments,
-                self.comments_loading,
+                match self.loop_mode {
+                    1 => "Loop: Once",
+                    2 => "Loop: Video",
+                    3 => "Loop: Queue",
+                    _ => "Loop: Off",
+                },
+                self.loop_mode != 0,
+                &self.jump_timestamp_input,
+                self.player_show_queue,
+                &self.active_playlist_queue,
+                self.active_playlist_index,
                 &self.thumbnails,
             ),
             Route::Queue => channel::view_queue(
@@ -2269,8 +2300,6 @@ impl WatchkittyApp {
         self.stream_error = None;
         self.description_expanded = false;
         self.current_chapters.clear();
-        self.current_comments.clear();
-        self.comments_loading = true;
         self.current_details = None;
         self.submit_drawer_open = false;
         self.submit_status = None;
@@ -2367,19 +2396,6 @@ impl WatchkittyApp {
                     .map_err(|e| e.to_string())
             },
             move |res| Message::VideoDetailsLoaded(vid_d_msg, res),
-        ));
-
-        let provider_c = Arc::clone(&self.provider);
-        let vid_c = summary.id.clone();
-        let vid_c_msg = summary.id.clone();
-        tasks.push(Task::perform(
-            async move {
-                provider_c
-                    .get_comments(&vid_c)
-                    .await
-                    .map_err(|e| e.to_string())
-            },
-            move |res| Message::CommentsLoaded(vid_c_msg, res),
         ));
 
         if self.prefs.sponsorblock_enabled {
@@ -2661,4 +2677,27 @@ fn copy_to_clipboard(text: &str) {
             }
         }
     });
+}
+
+fn parse_jump_timestamp(raw: &str) -> Option<f64> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if !t.contains(':') {
+        return t.parse::<f64>().ok().filter(|v| *v >= 0.0);
+    }
+    let parts: Vec<&str> = t.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let mut secs: u64 = 0;
+    for (i, part) in parts.iter().enumerate() {
+        let v = part.trim().parse::<u64>().ok()?;
+        if i > 0 && v >= 60 {
+            return None;
+        }
+        secs = secs.checked_mul(60)?.checked_add(v)?;
+    }
+    Some(secs as f64)
 }

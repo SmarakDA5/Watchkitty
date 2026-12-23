@@ -40,28 +40,91 @@ impl InnerTubeProvider {
         }
     }
 
+    /// Derive the exact `(client_name, user_agent, referer)` headers expected by `googlevideo.com`
+    /// for a signed URL so ExoPlayer, libmpv, and our pre-flight probe never trigger HTTP 403 from
+    /// mismatched User-Agent / Referer headers.
+    fn stream_client_headers(
+        url: &str,
+        client_hint: Option<&str>,
+    ) -> (&'static str, &'static str, Option<&'static str>) {
+        let mut detected = client_hint.unwrap_or("").to_ascii_uppercase();
+        if let Ok(parsed) = url::Url::parse(url) {
+            if let Some((_, cval)) = parsed.query_pairs().find(|(k, _)| k == "c") {
+                detected = cval.to_ascii_uppercase();
+            }
+        }
+        if detected.is_empty() {
+            if url.contains("c=ANDROID_VR") {
+                detected = "ANDROID_VR".to_string();
+            } else if url.contains("c=ANDROID") {
+                detected = "ANDROID".to_string();
+            } else if url.contains("c=IOS") {
+                detected = "IOS".to_string();
+            } else if url.contains("c=MWEB") {
+                detected = "MWEB".to_string();
+            } else if url.contains("c=VISIONOS") {
+                detected = "VISIONOS".to_string();
+            }
+        }
+        match detected.as_str() {
+            "ANDROID_VR" => (
+                "ANDROID_VR",
+                innertube_rs::constants::clients::ANDROID_VR_USER_AGENT,
+                None,
+            ),
+            "ANDROID" => (
+                "ANDROID",
+                innertube_rs::constants::clients::ANDROID_USER_AGENT,
+                None,
+            ),
+            "IOS" => (
+                "IOS",
+                innertube_rs::constants::clients::IOS_USER_AGENT,
+                None,
+            ),
+            "MWEB" => (
+                "MWEB",
+                innertube_rs::constants::clients::MWEB_USER_AGENT,
+                Some("https://m.youtube.com/"),
+            ),
+            "VISIONOS" => (
+                "VISIONOS",
+                innertube_rs::constants::clients::VISIONOS_USER_AGENT,
+                Some("https://www.youtube.com/"),
+            ),
+            _ => (
+                "WEB",
+                innertube_rs::constants::DEFAULT_USER_AGENT,
+                Some("https://www.youtube.com/"),
+            ),
+        }
+    }
+
     /// Lightweight `Range: bytes=0-0` check to catch dead/403 signed URLs before handing
     /// them to libmpv or ExoPlayer. Returns `true` for 200/206 (or ambiguous network errors
     /// so we don't falsely reject valid streams on flaky connections).
-    async fn probe_stream_reachable(&self, url: &str) -> bool {
+    async fn probe_stream_reachable(
+        &self,
+        url: &str,
+        user_agent: &str,
+        referer: Option<&str>,
+    ) -> bool {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return true;
         }
-        let resp = self
+        let mut req = self
             .probe_http
             .get(url)
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-            )
-            .header("Range", "bytes=0-0")
-            .send()
-            .await;
-        match resp {
+            .header("User-Agent", user_agent)
+            .header("Range", "bytes=0-0");
+        if let Some(ref_val) = referer {
+            req = req.header("Referer", ref_val);
+        }
+        match req.send().await {
             Ok(r) => {
                 let code = r.status().as_u16();
                 if matches!(code, 403 | 404 | 410) {
-                    warn!(status = code, "Pre-flight stream probe rejected URL");
+                    warn!(status = code, ua = user_agent, "Pre-flight stream probe rejected URL");
                     false
                 } else {
                     true
@@ -76,6 +139,7 @@ impl InnerTubeProvider {
         video_id: &str,
         pr: &innertube_rs::PlayerResponse,
         preferred_quality: QualityPreset,
+        client_hint: Option<&str>,
     ) -> Result<ResolvedStreams, ProviderError> {
         let captions = Self::extract_captions(pr);
         let streaming = pr
@@ -95,13 +159,18 @@ impl InnerTubeProvider {
             }
         }
 
-        select_best_pair(
+        let mut resolved = select_best_pair(
             video_id,
             all_formats,
             captions,
             streaming.hls_manifest_url.clone(),
             preferred_quality,
-        )
+        )?;
+        let (cname, ua, ref_hdr) = Self::stream_client_headers(&resolved.video_url, client_hint);
+        resolved.client_name = Some(cname.to_string());
+        resolved.user_agent = Some(ua.to_string());
+        resolved.referer = ref_hdr.map(str::to_string);
+        Ok(resolved)
     }
 
     async fn get_client(&self) -> Result<Arc<Innertube>, ProviderError> {
@@ -480,25 +549,40 @@ impl YouTubeProvider for InnerTubeProvider {
         }
 
         let yt = self.get_client().await?;
-        let pr = yt
-            .get_video_info(video_id)
-            .await
-            .map_err(Self::map_innertube_err)?;
+        let mut resolved_opt: Option<ResolvedStreams> = None;
 
-        let mut resolved =
-            Self::build_resolved_from_player_response(&yt, video_id, &pr, preferred_quality)?;
+        let fallback_clients = if force_refresh {
+            // On explicit recovery after a player HTTP 403, rotate directly across mobile/VR
+            // clients first so we don't hand back the same blocked URL.
+            ["ANDROID_VR", "ANDROID", "IOS", "MWEB", "VISIONOS"]
+        } else {
+            ["ANDROID_VR", "IOS", "ANDROID", "MWEB", "VISIONOS"]
+        };
 
-        // Pre-flight check the chosen stream URL. If YouTube rejects the default client's URL
-        // with HTTP 403/404/410, automatically fall back across alternative InnerTube clients.
-        let mut reachable = self.probe_stream_reachable(&resolved.video_url).await;
-        if reachable {
-            if let Some(ref au) = resolved.audio_url {
-                reachable = self.probe_stream_reachable(au).await;
+        if !force_refresh {
+            if let Ok(pr) = yt.get_video_info(video_id).await {
+                if let Ok(candidate) = Self::build_resolved_from_player_response(
+                    &yt,
+                    video_id,
+                    &pr,
+                    preferred_quality,
+                    None,
+                ) {
+                    let ua = candidate.user_agent.as_deref().unwrap_or(innertube_rs::constants::DEFAULT_USER_AGENT);
+                    let rf = candidate.referer.as_deref();
+                    let vid_ok = self.probe_stream_reachable(&candidate.video_url, ua, rf).await;
+                    let aud_ok = match candidate.audio_url.as_deref() {
+                        Some(au) => self.probe_stream_reachable(au, ua, rf).await,
+                        None => true,
+                    };
+                    if vid_ok && aud_ok {
+                        resolved_opt = Some(candidate);
+                    }
+                }
             }
         }
 
-        if !reachable {
-            let fallback_clients = ["ANDROID_VR", "IOS", "ANDROID", "MWEB", "VISIONOS"];
+        if resolved_opt.is_none() {
             for client_name in fallback_clients {
                 let opts = GetVideoInfoOptions {
                     client: Some(client_name.to_string()),
@@ -511,19 +595,22 @@ impl YouTubeProvider for InnerTubeProvider {
                             video_id,
                             &info.player_response,
                             preferred_quality,
+                            Some(client_name),
                         ) {
-                            let vid_ok = self.probe_stream_reachable(&candidate.video_url).await;
+                            let ua = candidate.user_agent.as_deref().unwrap_or(innertube_rs::constants::DEFAULT_USER_AGENT);
+                            let rf = candidate.referer.as_deref();
+                            let vid_ok = self.probe_stream_reachable(&candidate.video_url, ua, rf).await;
                             let aud_ok = match candidate.audio_url.as_deref() {
-                                Some(au) => self.probe_stream_reachable(au).await,
+                                Some(au) => self.probe_stream_reachable(au, ua, rf).await,
                                 None => true,
                             };
                             if vid_ok && aud_ok {
                                 info!(
                                     video_id,
                                     client = client_name,
-                                    "Recovered playable stream via fallback InnerTube client"
+                                    "Resolved playable stream via InnerTube client"
                                 );
-                                resolved = candidate;
+                                resolved_opt = Some(candidate);
                                 break;
                             }
                         }
@@ -535,8 +622,21 @@ impl YouTubeProvider for InnerTubeProvider {
             }
         }
 
+        let resolved = match resolved_opt {
+            Some(r) => r,
+            None => {
+                // Final fallback to default client info even if probe was strict.
+                let pr = yt
+                    .get_video_info(video_id)
+                    .await
+                    .map_err(Self::map_innertube_err)?;
+                Self::build_resolved_from_player_response(&yt, video_id, &pr, preferred_quality, None)?
+            }
+        };
+
         info!(
             video_id,
+            client = resolved.client_name.as_deref().unwrap_or("unknown"),
             formats = resolved.all_formats.len(),
             separate_audio = resolved.audio_url.is_some(),
             video_quality = resolved

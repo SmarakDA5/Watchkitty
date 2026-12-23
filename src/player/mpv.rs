@@ -417,17 +417,27 @@ fn run_mpv_thread(
                     let _ = mpv.set_property("force-media-title", req.title.as_str());
                     let effective_video_url = if let Some(ref p) = stream_proxy {
                         if crate::player::proxy::should_proxy_url(&req.video_url) {
-                            p.register_url(&req.video_url, None, None)
+                            p.register_url(
+                                &req.video_url,
+                                req.user_agent.as_deref(),
+                                req.referer.as_deref(),
+                            )
                         } else {
                             req.video_url.clone()
                         }
                     } else {
                         req.video_url.clone()
                     };
+                    let ua_clone = req.user_agent.clone();
+                    let ref_clone = req.referer.clone();
                     pending_audio = req.audio_url.map(|au| {
                         if let Some(ref p) = stream_proxy {
                             if crate::player::proxy::should_proxy_url(&au) {
-                                return p.register_url(&au, None, None);
+                                return p.register_url(
+                                    &au,
+                                    ua_clone.as_deref(),
+                                    ref_clone.as_deref(),
+                                );
                             }
                         }
                         au

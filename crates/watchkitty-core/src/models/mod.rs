@@ -245,6 +245,12 @@ pub struct ResolvedStreams {
     pub all_formats: Vec<StreamFormat>,
     pub captions: Vec<CaptionTrack>,
     pub hls_manifest_url: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub referer: Option<String>,
+    #[serde(default)]
+    pub client_name: Option<String>,
     pub resolved_at_unix: i64,
     pub expires_at_unix: Option<i64>,
 }

@@ -49,13 +49,15 @@
             </intent-filter>
         </activity>
 
-        <!-- Allow BOTH portrait and landscape playback while respecting user auto-rotate lock -->
+        <!-- Allow BOTH portrait and landscape playback + Picture-in-Picture floating miniplayer -->
         <activity
             android:name=".PlayerActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation"
             android:exported="false"
             android:launchMode="singleTop"
+            android:resizeableActivity="true"
             android:screenOrientation="fullUser"
+            android:supportsPictureInPicture="true"
             android:theme="@style/Theme.Watchkitty" />
 
         <activity

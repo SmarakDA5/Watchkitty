@@ -32,6 +32,7 @@ class ChannelActivity : Activity() {
         }
         scroll.addView(body)
         setContentView(scroll)
+        WatchkittyCore.applySystemBarInsets(this, scroll, body, body)
         body.addView(TextView(this).apply {
             text = "Loading channel…"
             setTextColor(p.textSecondary)

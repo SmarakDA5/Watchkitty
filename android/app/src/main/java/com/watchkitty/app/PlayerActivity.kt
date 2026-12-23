@@ -4,8 +4,13 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -14,6 +19,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.Icon
 import android.graphics.drawable.StateListDrawable
 import android.media.AudioManager
 import android.net.Uri
@@ -22,6 +28,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
+import android.util.Rational
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
@@ -31,7 +38,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -60,11 +67,14 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * Native Watchkitty Android / Android TV player powered by Media3 ExoPlayer (minSdk 21).
- * - Supports BOTH Portrait (16:9 video + scrollable info, chapters, comments, related) and Landscape (fullscreen)
- * - Clean buffering/status pill (View.GONE when empty + SHOW_BUFFERING_NEVER) — no black square over Play button!
- * - Quality picker, Captions (CC) picker, Speed, Like, Share, +Queue, Save, Channel Subscribe, Chapters, Comments
- * - Background playback, Audio-only data-saver mode, 3-mode Downloads (MediaMuxer), Gestures, SponsorBlock, TV D-pad
+ * Watchkitty Android / Android TV Player (API 21–36):
+ * - Portrait (16:9 + details, timestamps/jump, advanced loops, queue/related switcher) & Landscape fullscreen
+ * - Zero status-bar overlap via safe WindowInsets padding
+ * - Exact matched InnerTube client User-Agent & Referer + multi-attempt HTTP 403 rotation recovery
+ * - Persistent Audio-only & Quality settings across autoplay, queue switches, and loops
+ * - In-app floating miniplayer on Back + OS Picture-in-Picture (API 26+) on Home/App Switcher
+ *   with an Audio-only action button that cancels the miniplayer and keeps audio playing tied to the task
+ * - Task-scoped MediaSession + MediaStyle Control Center widget (NO indefinite background play)
  */
 @OptIn(UnstableApi::class)
 class PlayerActivity : Activity() {
@@ -72,9 +82,13 @@ class PlayerActivity : Activity() {
     private var player: ExoPlayer? = null
     private var playerListener: Player.Listener? = null
     private var isTv = false
+    private var isInPip = false
+    private var switchingToAudioFromPip = false
+    private var closingExplicitly = false
 
     private lateinit var rootLayout: LinearLayout
     private lateinit var videoFrame: FrameLayout
+    private lateinit var topOverlayBar: LinearLayout
     private lateinit var detailsScroll: ScrollView
     private lateinit var detailsContainer: LinearLayout
     private lateinit var playerView: PlayerView
@@ -88,33 +102,31 @@ class PlayerActivity : Activity() {
     private lateinit var sponsorBar: SponsorSegmentBarView
     private lateinit var skipBtn: TextView
     private lateinit var fsOverlayBtn: TextView
+    private lateinit var queueOverlayBtn: TextView
 
     private lateinit var videoSummary: JSONObject
     private var videoDetails: JSONObject? = null
     private var currentStreams: JSONObject? = null
     private var videoId: String = ""
-    private var selectedQualityOverride: String? = null
     private var selectedCaptionUrl: String? = null
     private var selectedCaptionLang: String? = null
     private var descExpanded = false
     private var isSubscribed = false
+    private var showQueueInSheet = true
 
     private var prefs: JSONObject = JSONObject()
     private var sbPrefs: JSONObject = JSONObject()
     private var segments: MutableList<SkipSeg> = mutableListOf()
     private val skippedUuids = mutableSetOf<String>()
     private var relatedVideos: List<JSONObject> = emptyList()
-    private var commentsList: List<JSONObject> = emptyList()
-    private var chaptersList: List<Pair<String, Double>> = emptyList()
+    private var timestampsList: List<Pair<String, Double>> = emptyList()
 
     private var currentSpeed = 1.0f
     private var preBurstSpeed: Float? = null
     private var preMuteVolume = 1.0f
-    private var refreshAttempted = false
+    private var refreshAttempts = 0
     private var lastSavedPos = 0.0
     private var isSaved = false
-    private var audioOnlyMode = false
-    private var backgroundPlayEnabled = true
 
     // Gesture state
     private lateinit var gestureDetector: GestureDetector
@@ -131,15 +143,34 @@ class PlayerActivity : Activity() {
     private enum class DragMode { NONE, HORIZONTAL, VERTICAL_LEFT, VERTICAL_RIGHT }
     private data class SkipSeg(val uuid: String, val start: Double, val end: Double, val category: String)
 
+    private val ACTION_PIP_TOGGLE = "com.watchkitty.app.pip.TOGGLE"
+    private val ACTION_PIP_NEXT = "com.watchkitty.app.pip.NEXT"
+    private val ACTION_PIP_AUDIO = "com.watchkitty.app.pip.AUDIO"
+
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_PIP_TOGGLE -> {
+                    player?.let { it.playWhenReady = !it.playWhenReady }
+                    updatePipParams()
+                    startBgServiceSafely()
+                }
+                ACTION_PIP_NEXT -> playNextAuto()
+                ACTION_PIP_AUDIO -> switchToAudioOnlyAndExitPip()
+            }
+        }
+    }
+
     private val hideHudRunnable = Runnable { gestureHud.visibility = View.GONE }
 
     private val tickRunnable = object : Runnable {
         override fun run() {
-            evaluateSponsorBlockAndProgress()
+            evaluateTick()
             uiHandler.postDelayed(this, 250L)
         }
     }
 
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         isTv = WatchkittyCore.isTelevision(this)
@@ -153,6 +184,17 @@ class PlayerActivity : Activity() {
         val curAttr = window.attributes.screenBrightness
         brightnessFrac = if (curAttr in 0f..1f) curAttr else 0.6f
 
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PIP_TOGGLE)
+            addAction(ACTION_PIP_NEXT)
+            addAction(ACTION_PIP_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(pipReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(pipReceiver, filter)
+        }
+
         setContentView(buildUi())
         applyOrientationLayout()
         setupGestures()
@@ -162,10 +204,10 @@ class PlayerActivity : Activity() {
             return
         }
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
-            }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
         }
 
         val resumingSame = PlayerHolder.player != null &&
@@ -176,12 +218,18 @@ class PlayerActivity : Activity() {
         playerView.player = exo
         currentSpeed = exo.playbackParameters.speed
 
+        // Wire remote/MediaSession callbacks to this active player
+        PlayerHolder.onRemoteSwitchVideo = { next -> uiHandler.post { switchToVideo(next) } }
+        PlayerHolder.onRemoteSwitchAudioOnly = { uiHandler.post { switchToAudioOnlyAndExitPip() } }
+        PlayerHolder.onRemoteStateChanged = { uiHandler.post { updatePipParams() } }
+
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val msg = error.message ?: error.errorCodeName
-                if (!refreshAttempted && (msg.contains("403") || msg.contains("410") || msg.contains("Response code"))) {
-                    refreshAttempted = true
-                    setStatus("Stream URL expired — refreshing…")
+                val isHttpAuth = msg.contains("403") || msg.contains("410") || msg.contains("Response code") || msg.contains("Source error")
+                if (refreshAttempts < 2 && isHttpAuth) {
+                    refreshAttempts += 1
+                    setStatus("Stream rejected ($refreshAttempts/2) — switching InnerTube client…")
                     loadStreams(forceRefresh = true, resumeSec = exo.currentPosition / 1000.0)
                 } else {
                     setStatus("Playback error: $msg")
@@ -195,18 +243,22 @@ class PlayerActivity : Activity() {
                         setStatus("")
                         sponsorBar.durationSec = (exo.duration.coerceAtLeast(0L)) / 1000.0
                         sponsorBar.invalidate()
+                        updatePipParams()
                     }
                     Player.STATE_ENDED -> {
                         saveProgressNow()
-                        if (PlayerHolder.autoplayEnabled) {
-                            playNextAuto()
-                        }
+                        handlePlaybackEnded()
                     }
                     else -> {}
                 }
-                if (backgroundPlayEnabled && state != Player.STATE_IDLE) {
+                if (state != Player.STATE_IDLE) {
                     startBgServiceSafely()
                 }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                updatePipParams()
+                startBgServiceSafely()
             }
         }
         playerListener = listener
@@ -221,18 +273,125 @@ class PlayerActivity : Activity() {
         applyOrientationLayout()
     }
 
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPip = isInPictureInPictureMode
+        if (isInPip) {
+            topOverlayBar.visibility = View.GONE
+            detailsScroll.visibility = View.GONE
+            skipBtn.visibility = View.GONE
+            sponsorBar.visibility = View.GONE
+            playerView.useController = false
+            videoFrame.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        } else {
+            topOverlayBar.visibility = View.VISIBLE
+            sponsorBar.visibility = View.VISIBLE
+            playerView.useController = true
+            applyOrientationLayout()
+        }
+        rootLayout.requestLayout()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (isTv || switchingToAudioFromPip || closingExplicitly) return
+        val exo = player ?: return
+        // Auto-enter OS floating PiP miniplayer when leaving app while watching VIDEO (not audio-only!)
+        if (!PlayerHolder.audioOnlyMode && exo.playWhenReady && Build.VERSION.SDK_INT >= 26) {
+            enterWatchkittyPip()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (isTv || closingExplicitly) {
+            super.onBackPressed()
+            return
+        }
+        val exo = player
+        if (exo != null && !PlayerHolder.audioOnlyMode && exo.playWhenReady) {
+            // Auto-switch to the in-app draggable floating miniplayer!
+            PlayerHolder.floatingMiniActive = true
+            startBgServiceSafely()
+            finish()
+            return
+        }
+        super.onBackPressed()
+    }
+
     override fun onResume() {
         super.onResume()
         val p = pal()
         rootLayout.setBackgroundColor(p.bg)
         detailsScroll.setBackgroundColor(p.bg)
+        PlayerHolder.floatingMiniActive = false
+        if (player != null && playerView.player !== player) {
+            playerView.player = player
+        }
         renderDetailsSheet()
+        applyOrientationLayout()
+    }
+
+    private fun enterWatchkittyPip() {
+        if (Build.VERSION.SDK_INT < 26 || isTv || PlayerHolder.audioOnlyMode) return
+        try {
+            enterPictureInPictureMode(buildPipParams())
+        } catch (_: Exception) {}
+    }
+
+    private fun buildPipParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+        val exo = player
+        val isPlaying = exo?.playWhenReady == true
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val actions = ArrayList<RemoteAction>()
+
+        // Audio-only RemoteAction: cancels PiP window and switches strictly to audio!
+        val audioPi = PendingIntent.getBroadcast(this, 31, Intent(ACTION_PIP_AUDIO).setPackage(packageName), flags)
+        actions.add(RemoteAction(Icon.createWithResource(this, android.R.drawable.ic_lock_silent_mode_off), "Audio", "Audio only", audioPi))
+
+        val togglePi = PendingIntent.getBroadcast(this, 32, Intent(ACTION_PIP_TOGGLE).setPackage(packageName), flags)
+        val toggleIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        actions.add(RemoteAction(Icon.createWithResource(this, toggleIcon), if (isPlaying) "Pause" else "Play", "Play or pause", togglePi))
+
+        val nextPi = PendingIntent.getBroadcast(this, 33, Intent(ACTION_PIP_NEXT).setPackage(packageName), flags)
+        actions.add(RemoteAction(Icon.createWithResource(this, android.R.drawable.ic_media_next), "Next", "Next video", nextPi))
+
+        builder.setActions(actions)
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setAutoEnterEnabled(!PlayerHolder.audioOnlyMode && isPlaying && !isTv)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT >= 26 && !isTv) {
+            try { setPictureInPictureParams(buildPipParams()) } catch (_: Exception) {}
+        }
+    }
+
+    private fun switchToAudioOnlyAndExitPip() {
+        val exo = player ?: return
+        val resumeSec = exo.currentPosition / 1000.0
+        PlayerHolder.audioOnlyMode = true
+        PlayerHolder.floatingMiniActive = false
+        switchingToAudioFromPip = true
+        updateAudioOnlyUi()
+        renderDetailsSheet()
+        loadStreams(forceRefresh = false, resumeSec = resumeSec)
+        startBgServiceSafely()
+        if (isInPip) {
+            // Cancel/dismiss PiP cleanly while keeping audio playing tied to the Watchkitty task.
+            moveTaskToBack(true)
+        }
+        uiHandler.postDelayed({ switchingToAudioFromPip = false }, 800L)
+        showHud("Audio-only ON (miniplayer closed)")
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
     private fun pal(): WatchkittyCore.RetroPalette = WatchkittyCore.palette()
 
-    /** Crucial fix: hide statusOverlay completely when empty so NO black square ever appears over Play. */
     private fun setStatus(msg: String) {
         if (msg.isBlank()) {
             statusOverlay.text = ""
@@ -247,26 +406,24 @@ class PlayerActivity : Activity() {
         resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE || isTv
 
     private fun applyOrientationLayout() {
+        if (isInPip) return
         val land = isLandscapeNow()
         if (land) {
-            videoFrame.layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
+            videoFrame.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             detailsScroll.visibility = View.GONE
             fsOverlayBtn.text = "Exit FS"
+            queueOverlayBtn.visibility = View.VISIBLE
             setSystemBarsHidden(true)
+            WatchkittyCore.applySystemBarInsets(this, rootLayout, null, null, forceDarkBars = true)
         } else {
             val dm = resources.displayMetrics
             val videoH = (dm.widthPixels * 9 / 16).coerceAtLeast(dp(200)).coerceAtMost((dm.heightPixels * 0.42f).toInt())
-            videoFrame.layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                videoH
-            )
+            videoFrame.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, videoH)
             detailsScroll.visibility = View.VISIBLE
             fsOverlayBtn.text = "Full"
+            queueOverlayBtn.visibility = View.GONE
             setSystemBarsHidden(false)
+            WatchkittyCore.applySystemBarInsets(this, rootLayout, videoFrame, detailsScroll, forceDarkBars = false)
         }
         rootLayout.requestLayout()
     }
@@ -275,20 +432,15 @@ class PlayerActivity : Activity() {
         try {
             if (Build.VERSION.SDK_INT >= 30) {
                 val ctrl = window.insetsController
-                if (hidden) {
-                    ctrl?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                } else {
-                    ctrl?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                }
+                if (hidden) ctrl?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                else ctrl?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
             } else {
                 @Suppress("DEPRECATION")
                 window.decorView.systemUiVisibility = if (hidden) {
                     (View.SYSTEM_UI_FLAG_FULLSCREEN or
                         View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                         View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
-                } else {
-                    View.SYSTEM_UI_FLAG_VISIBLE
-                }
+                } else View.SYSTEM_UI_FLAG_VISIBLE
             }
         } catch (_: Exception) {}
     }
@@ -300,11 +452,8 @@ class PlayerActivity : Activity() {
         } else {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
-        // Release the lock after a few seconds so auto-rotate continues working naturally.
         uiHandler.postDelayed({
-            if (!isFinishing) {
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
-            }
+            if (!isFinishing) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         }, 3500L)
     }
 
@@ -315,18 +464,14 @@ class PlayerActivity : Activity() {
             setBackgroundColor(p.bg)
         }
 
-        videoFrame = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-        }
+        videoFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         playerView = PlayerView(this).apply {
             useController = true
-            // Crucial fix: never draw Media3's translucent buffering square over the center Play button.
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             setShutterBackgroundColor(Color.BLACK)
         }
         videoFrame.addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // Audio-only data saver card
         audioOnlyCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -357,7 +502,7 @@ class PlayerActivity : Activity() {
             gravity = Gravity.CENTER
         }
         audioCardInfo = TextView(this).apply {
-            text = "Only the audio stream is fetched. Zero video data downloaded."
+            text = "Only audio is fetched. Zero video data downloaded."
             textSize = 11f
             setTextColor(Color.parseColor("#8D867C"))
             gravity = Gravity.CENTER
@@ -368,14 +513,12 @@ class PlayerActivity : Activity() {
         audioOnlyCard.addView(audioCardInfo)
         videoFrame.addView(audioOnlyCard, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // Slim top overlay bar over video
-        val topBar = LinearLayout(this).apply {
+        topOverlayBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#77000000"))
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
-        val backBtn = overlayBtn("Back") { finish() }
         titleOverlay = TextView(this).apply {
             text = videoSummary.optString("title", "Loading…")
             textSize = 12.5f
@@ -384,22 +527,37 @@ class PlayerActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(8), 0, dp(8), 0)
         }
+        queueOverlayBtn = overlayBtn("Queue") { showQueueDialog() }
+        val miniBtn = overlayBtn("Mini") {
+            if (!isTv && !PlayerHolder.audioOnlyMode) {
+                PlayerHolder.floatingMiniActive = true
+                startBgServiceSafely()
+                finish()
+            } else {
+                showHud("Miniplayer is for video mode")
+            }
+        }
         val ccBtn = overlayBtn("CC") { showCaptionsDialog() }
-        val qBtn = overlayBtn("Quality") { showQualityDialog() }
+        val qBtn = overlayBtn("Q") { showQualityDialog() }
         fsOverlayBtn = overlayBtn("Full") { toggleOrientationFullscreen() }
 
-        topBar.addView(backBtn)
-        topBar.addView(titleOverlay, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(ccBtn)
-        topBar.addView(spaceW(dp(4)))
-        topBar.addView(qBtn)
+        topOverlayBar.addView(overlayBtn("Back") { onBackPressed() })
+        topOverlayBar.addView(titleOverlay, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topOverlayBar.addView(queueOverlayBtn)
+        topOverlayBar.addView(spaceW(dp(4)))
         if (!isTv) {
-            topBar.addView(spaceW(dp(4)))
-            topBar.addView(fsOverlayBtn)
+            topOverlayBar.addView(miniBtn)
+            topOverlayBar.addView(spaceW(dp(4)))
         }
-        videoFrame.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        topOverlayBar.addView(ccBtn)
+        topOverlayBar.addView(spaceW(dp(4)))
+        topOverlayBar.addView(qBtn)
+        if (!isTv) {
+            topOverlayBar.addView(spaceW(dp(4)))
+            topOverlayBar.addView(fsOverlayBtn)
+        }
+        videoFrame.addView(topOverlayBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
-        // Clean status pill positioned above center controls & hidden whenever blank!
         statusOverlay = TextView(this).apply {
             text = "Resolving streams…"
             textSize = 12f
@@ -408,10 +566,9 @@ class PlayerActivity : Activity() {
             setPadding(dp(12), dp(6), dp(12), dp(6))
             visibility = View.VISIBLE
         }
-        val statusLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+        videoFrame.addView(statusOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(48)
-        }
-        videoFrame.addView(statusOverlay, statusLp)
+        })
 
         gestureHud = TextView(this).apply {
             textSize = 14f
@@ -421,10 +578,9 @@ class PlayerActivity : Activity() {
             setPadding(dp(14), dp(8), dp(14), dp(8))
             visibility = View.GONE
         }
-        val hudLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+        videoFrame.addView(gestureHud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
             bottomMargin = dp(32)
-        }
-        videoFrame.addView(gestureHud, hudLp)
+        })
 
         skipBtn = TextView(this).apply {
             text = "Skip segment"
@@ -438,21 +594,15 @@ class PlayerActivity : Activity() {
             isClickable = true
             setOnClickListener { manualSkipCurrent() }
         }
-        val skipLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+        videoFrame.addView(skipBtn, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
             bottomMargin = dp(52)
             rightMargin = dp(12)
-        }
-        videoFrame.addView(skipBtn, skipLp)
+        })
 
         sponsorBar = SponsorSegmentBarView(this)
-        val barLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5), Gravity.BOTTOM).apply {
-            bottomMargin = dp(1)
-        }
-        videoFrame.addView(sponsorBar, barLp)
-
+        videoFrame.addView(sponsorBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5), Gravity.BOTTOM).apply { bottomMargin = dp(1) })
         rootLayout.addView(videoFrame)
 
-        // Portrait YouTube-style scrollable details sheet
         detailsScroll = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(p.bg)
@@ -468,10 +618,10 @@ class PlayerActivity : Activity() {
 
     private fun overlayBtn(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
-        textSize = 11.5f
+        textSize = 11f
         setTextColor(Color.parseColor("#F0E8DA"))
         background = WatchkittyCore.roundedCardDrawable(Color.parseColor("#AA1A1815"), Color.parseColor("#88AB503E"), dp(12).toFloat(), dp(1).coerceAtLeast(1))
-        setPadding(dp(9), dp(5), dp(9), dp(5))
+        setPadding(dp(8), dp(4), dp(8), dp(4))
         isFocusable = true
         isClickable = true
         setOnClickListener { onClick() }
@@ -480,7 +630,7 @@ class PlayerActivity : Activity() {
     private fun chipBtn(label: String, active: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
         val p = pal()
         text = label
-        textSize = 12f
+        textSize = 11.5f
         setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
         setTextColor(if (active) p.frameText else p.textPrimary)
         val normal = WatchkittyCore.roundedCardDrawable(if (active) p.frame else p.surface, if (active) p.frame else p.border, dp(16).toFloat(), dp(1).coerceAtLeast(1))
@@ -490,7 +640,7 @@ class PlayerActivity : Activity() {
             addState(intArrayOf(android.R.attr.state_pressed), focused)
             addState(intArrayOf(), normal)
         }
-        setPadding(dp(11), dp(6), dp(11), dp(6))
+        setPadding(dp(10), dp(6), dp(10), dp(6))
         isFocusable = true
         isClickable = true
         setOnClickListener { onClick() }
@@ -523,11 +673,15 @@ class PlayerActivity : Activity() {
             WatchkittyCore.ensureInit(this)
             prefs = WatchkittyCore.loadPreferences().getOrNull() ?: JSONObject()
             sbPrefs = WatchkittyCore.loadSponsorBlockPrefs().getOrNull() ?: JSONObject()
-            backgroundPlayEnabled = prefs.optBoolean("background_play", true)
-            PlayerHolder.backgroundPlayEnabled = backgroundPlayEnabled
+            PlayerHolder.backgroundPlayEnabled = prefs.optBoolean("background_play", true)
             PlayerHolder.autoplayEnabled = prefs.optBoolean("autoplay_next", true)
-            audioOnlyMode = if (resumingSame) PlayerHolder.audioOnlyMode else prefs.optBoolean("audio_only_mode", false)
-            PlayerHolder.audioOnlyMode = audioOnlyMode
+
+            // Only initialize audio-only from prefs at the start of a brand-new session!
+            // During autoplay / queue transitions / loops, preserve the user's active session mode & quality!
+            if (!PlayerHolder.sessionActive) {
+                PlayerHolder.sessionActive = true
+                PlayerHolder.audioOnlyMode = prefs.optBoolean("audio_only_mode", false)
+            }
 
             var savedFound = false
             val savedList = WatchkittyCore.listSavedVideos().getOrNull() ?: JSONArray()
@@ -559,7 +713,7 @@ class PlayerActivity : Activity() {
             }
             val desc = detailsObj?.optString("description", "").orEmpty()
             val durS = detailsObj?.optLong("duration_seconds", 0L)?.toDouble() ?: videoSummary.optDouble("duration_seconds", 0.0)
-            val chaps = if (desc.isNotEmpty()) WatchkittyCore.parseChapters(desc, durS) else emptyList()
+            val stamps = if (desc.isNotEmpty()) WatchkittyCore.extractTimestamps(desc, durS) else emptyList()
 
             val cid = detailsObj?.optString("channel_id", "").takeUnless { it == "null" }
                 ?: videoSummary.optString("channel_id", "").takeUnless { it == "null" }.orEmpty()
@@ -574,18 +728,13 @@ class PlayerActivity : Activity() {
                 }
             }
 
-            val cmtsArr = WatchkittyCore.getComments(targetId).getOrNull() ?: JSONArray()
-            val cmtsList = mutableListOf<JSONObject>()
-            for (i in 0 until cmtsArr.length()) cmtsList.add(cmtsArr.getJSONObject(i))
-
             uiHandler.post {
                 if (videoId != targetId) return@post
                 isSaved = savedFound
                 isSubscribed = subbed
                 videoDetails = detailsObj
                 relatedVideos = relList
-                commentsList = cmtsList
-                chaptersList = chaps
+                timestampsList = stamps
                 segments = parsedSegs
                 sponsorBar.segments = parsedSegs
                 sponsorBar.invalidate()
@@ -594,7 +743,7 @@ class PlayerActivity : Activity() {
                 renderDetailsSheet()
                 if (resumingSame) {
                     setStatus("")
-                    if (backgroundPlayEnabled) startBgServiceSafely()
+                    startBgServiceSafely()
                 } else {
                     loadStreams(forceRefresh = false, resumeSec = resumeSec)
                 }
@@ -602,33 +751,90 @@ class PlayerActivity : Activity() {
         }
     }
 
+    private fun handlePlaybackEnded() {
+        val exo = player ?: return
+        if (PlayerHolder.sleepAtEndOfVideo) {
+            PlayerHolder.sleepAtEndOfVideo = false
+            exo.playWhenReady = false
+            showHud("Sleep timer ended playback")
+            renderDetailsSheet()
+            return
+        }
+        when (PlayerHolder.loopMode) {
+            PlayerHolder.LoopMode.ONCE -> {
+                if (PlayerHolder.loopOncePending) {
+                    PlayerHolder.loopOncePending = false
+                    PlayerHolder.loopMode = PlayerHolder.LoopMode.OFF
+                    exo.seekTo(0L)
+                    exo.playWhenReady = true
+                    showHud("Replaying once")
+                    renderDetailsSheet()
+                    return
+                }
+            }
+            PlayerHolder.LoopMode.ONE -> {
+                exo.seekTo(0L)
+                exo.playWhenReady = true
+                showHud("Looping video")
+                return
+            }
+            PlayerHolder.LoopMode.QUEUE -> {
+                val next = PlayerHolder.nextInQueue(wrap = true) ?: relatedVideos.firstOrNull()
+                if (next != null) {
+                    switchToVideo(next)
+                    return
+                }
+            }
+            PlayerHolder.LoopMode.OFF -> {}
+        }
+        if (PlayerHolder.autoplayEnabled) {
+            playNextAuto()
+        }
+    }
+
     private fun renderDetailsSheet() {
         val p = pal()
         detailsContainer.removeAllViews()
 
-        // Action bar (matches Mockups 1 & 2)
+        // Row 1: Primary controls
         val actScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, 0, 0, dp(8))
         }
         val actRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val liked = WatchkittyCore.likedIds.contains(videoId)
+        val qLabel = PlayerHolder.sessionQualityOverride ?: prefs.optString("default_quality", "720p")
         val chips: List<Triple<String, Boolean, () -> Unit>> = listOf(
             Triple("Prev", false) { playPrev() },
             Triple("Next", false) { playNextAuto() },
+            Triple(PlayerHolder.loopMode.label, PlayerHolder.loopMode != PlayerHolder.LoopMode.OFF) {
+                PlayerHolder.setLoop(PlayerHolder.loopMode.next())
+                renderDetailsSheet()
+                showHud(PlayerHolder.loopMode.label)
+            },
+            Triple("Controls", PlayerHolder.abLoopStartSec != null || PlayerHolder.sleepTimerDeadlineMs != null || PlayerHolder.sleepAtEndOfVideo) {
+                showAdvancedControlsDialog()
+            },
+            Triple("Jump", false) { showTimestampJumpDialog() },
+            Triple(if (PlayerHolder.audioOnlyMode) "Audio ON" else "Audio only", PlayerHolder.audioOnlyMode) { toggleAudioOnlyMode() },
             Triple(if (PlayerHolder.autoplayEnabled) "Autoplay: ON" else "Autoplay: OFF", PlayerHolder.autoplayEnabled) { toggleAutoplay() },
-            Triple(if (audioOnlyMode) "Audio ON" else "Audio only", audioOnlyMode) { toggleAudioOnlyMode() },
-            Triple("Download", false) { showDownloadDialog() },
             Triple("${currentSpeed}x", abs(currentSpeed - 1.0f) > 0.05f) { cycleSpeed() },
-            Triple(selectedQualityOverride ?: prefs.optString("default_quality", "720p"), false) { showQualityDialog() },
+            Triple(qLabel, PlayerHolder.sessionQualityOverride != null) { showQualityDialog() },
             Triple(if (selectedCaptionLang != null) "CC: $selectedCaptionLang" else "CC", selectedCaptionUrl != null) { showCaptionsDialog() },
+            Triple("Download", false) { showDownloadDialog() },
             Triple(if (liked) "Liked" else "Like", liked) { toggleLike() },
             Triple("Share", false) { shareVideo() },
             Triple("+Q", false) {
-                val c = PlayerHolder.addToQueue(videoSummary)
-                Toast.makeText(this, "Added to queue ($c)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Queued (${PlayerHolder.addToQueue(videoSummary)})", Toast.LENGTH_SHORT).show()
+                renderDetailsSheet()
             },
-            Triple(if (isSaved) "Saved" else "Save", isSaved) { toggleSave() }
+            Triple(if (isSaved) "Saved" else "Save", isSaved) { toggleSave() },
+            Triple("Stop", false) {
+                closingExplicitly = true
+                BackgroundPlaybackService.stop(this)
+                PlayerHolder.release()
+                finish()
+            }
         )
         for ((label, active, fn) in chips) {
             actRow.addView(chipBtn(label, active, fn))
@@ -637,7 +843,30 @@ class PlayerActivity : Activity() {
         actScroll.addView(actRow)
         detailsContainer.addView(actScroll)
 
-        // Title + meta card
+        // Status chips for active A–B loop or sleep timer
+        val statusBadges = mutableListOf<String>()
+        if (PlayerHolder.abLoopStartSec != null) {
+            val aStr = WatchkittyCore.formatDuration(PlayerHolder.abLoopStartSec!!.toLong()).ifEmpty { "0:00" }
+            val bStr = PlayerHolder.abLoopEndSec?.let { WatchkittyCore.formatDuration(it.toLong()) } ?: "…"
+            statusBadges.add("A–B Loop: $aStr → $bStr")
+        }
+        if (PlayerHolder.sleepAtEndOfVideo) {
+            statusBadges.add("Sleep: End of video")
+        } else PlayerHolder.sleepTimerDeadlineMs?.let { dl ->
+            val remMin = ((dl - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+            statusBadges.add("Sleep: ~${remMin}m")
+        }
+        if (statusBadges.isNotEmpty()) {
+            detailsContainer.addView(TextView(this).apply {
+                text = statusBadges.joinToString("  ·  ")
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (WatchkittyCore.isLightTheme) p.frame else p.accent)
+                setPadding(0, 0, 0, dp(8))
+            })
+        }
+
+        // Title + meta + channel + expandable description
         val titleCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardDrawable()
@@ -649,15 +878,12 @@ class PlayerActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(p.textPrimary)
         })
-        val metaParts = mutableListOf<String>()
-        val views = videoDetails?.optString("view_count_text").takeUnless { it.isNullOrEmpty() || it == "null" }
-            ?: videoSummary.optString("view_count_text").takeUnless { it.isEmpty() || it == "null" }
-        val pub = videoDetails?.optString("published_text").takeUnless { it.isNullOrEmpty() || it == "null" }
-            ?: videoSummary.optString("published_text").takeUnless { it.isEmpty() || it == "null" }
-        val likeCnt = videoDetails?.optString("like_count_text").takeUnless { it.isNullOrEmpty() || it == "null" }
-        if (views != null) metaParts.add(views)
-        if (pub != null) metaParts.add(pub)
-        if (likeCnt != null) metaParts.add("$likeCnt likes")
+        val metaParts = listOfNotNull(
+            videoDetails?.optString("view_count_text").takeUnless { it.isNullOrEmpty() || it == "null" }
+                ?: videoSummary.optString("view_count_text").takeUnless { it.isEmpty() || it == "null" },
+            videoDetails?.optString("published_text").takeUnless { it.isNullOrEmpty() || it == "null" }
+                ?: videoSummary.optString("published_text").takeUnless { it.isEmpty() || it == "null" }
+        )
         if (metaParts.isNotEmpty()) {
             titleCard.addView(spaceH(dp(4)))
             titleCard.addView(TextView(this).apply {
@@ -667,7 +893,6 @@ class PlayerActivity : Activity() {
             })
         }
 
-        // Channel row + Subscribe
         val chId = videoDetails?.optString("channel_id").takeUnless { it.isNullOrEmpty() || it == "null" }
             ?: videoSummary.optString("channel_id").takeUnless { it.isEmpty() || it == "null" }.orEmpty()
         val chName = videoDetails?.optString("channel_name").takeUnless { it.isNullOrEmpty() } ?: videoSummary.optString("channel_name", "")
@@ -683,9 +908,7 @@ class PlayerActivity : Activity() {
                 isFocusable = true
                 isClickable = true
                 setOnClickListener {
-                    if (chId.isNotEmpty()) {
-                        startActivity(Intent(this@PlayerActivity, ChannelActivity::class.java).putExtra("channel_id", chId))
-                    }
+                    if (chId.isNotEmpty()) startActivity(Intent(this@PlayerActivity, ChannelActivity::class.java).putExtra("channel_id", chId))
                 }
             }
             chInfo.addView(TextView(this).apply {
@@ -694,13 +917,7 @@ class PlayerActivity : Activity() {
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(if (WatchkittyCore.isLightTheme) p.frame else p.accent)
             })
-            if (subText.isNotEmpty()) {
-                chInfo.addView(TextView(this).apply {
-                    text = subText
-                    textSize = 11f
-                    setTextColor(p.textMuted)
-                })
-            }
+            if (subText.isNotEmpty()) chInfo.addView(TextView(this).apply { text = subText; textSize = 11f; setTextColor(p.textMuted) })
             chRow.addView(chInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             if (chId.isNotEmpty()) {
                 chRow.addView(chipBtn(if (isSubscribed) "Subscribed" else "Subscribe", active = !isSubscribed) {
@@ -710,7 +927,6 @@ class PlayerActivity : Activity() {
             titleCard.addView(chRow)
         }
 
-        // Expandable description
         val desc = videoDetails?.optString("description", "").orEmpty()
         if (desc.isNotBlank()) {
             titleCard.addView(spaceH(dp(8)))
@@ -727,15 +943,24 @@ class PlayerActivity : Activity() {
         }
         detailsContainer.addView(titleCard)
 
-        // Chapters section
-        if (chaptersList.isNotEmpty()) {
-            detailsContainer.addView(sectionLabel("Chapters (${chaptersList.size})"))
+        // Timestamps / Chapters section
+        if (timestampsList.isNotEmpty()) {
+            val tsHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(12), 0, dp(6))
+            }
+            tsHeader.addView(sectionLabel("Timestamps (${timestampsList.size})").apply { setPadding(0, 0, 0, 0) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            tsHeader.addView(chipBtn("Go to…") { showTimestampJumpDialog() })
+            detailsContainer.addView(tsHeader)
+
             val chapScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
             val chapRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for ((title, startSec) in chaptersList) {
+            for ((title, startSec) in timestampsList) {
                 chapRow.addView(chipBtn("${WatchkittyCore.formatDuration(startSec.toLong()).ifEmpty { "0:00" }} · $title") {
                     player?.seekTo((startSec * 1000.0).toLong())
-                    showHud(title)
+                    showHud("Jumped to ${WatchkittyCore.formatDuration(startSec.toLong()).ifEmpty { "0:00" }}")
                 })
                 chapRow.addView(spaceW(dp(6)))
             }
@@ -743,45 +968,83 @@ class PlayerActivity : Activity() {
             detailsContainer.addView(chapScroll)
         }
 
-        // Comments section
-        detailsContainer.addView(sectionLabel("Comments (${commentsList.size})"))
-        if (commentsList.isEmpty()) {
-            detailsContainer.addView(TextView(this).apply {
-                text = "No comments loaded."
-                textSize = 12f
-                setTextColor(p.textMuted)
-                setPadding(0, 0, 0, dp(8))
-            })
-        } else {
-            val cmtBox = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = cardDrawable()
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-            }
-            val limit = minOf(commentsList.size, 15)
-            for (i in 0 until limit) {
-                val c = commentsList[i]
-                cmtBox.addView(TextView(this).apply {
-                    val pubT = c.optString("published_text", "").takeIf { it != "null" }.orEmpty()
-                    val lk = c.optString("like_count_text", "").takeIf { it != "null" }.orEmpty()
-                    text = listOfNotNull(c.optString("author_name"), pubT.ifEmpty { null }, lk.ifEmpty { null }?.let { "$it likes" }).joinToString(" · ")
-                    textSize = 11.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(if (WatchkittyCore.isLightTheme) p.frame else p.accent)
-                })
-                cmtBox.addView(TextView(this).apply {
-                    text = c.optString("text", "")
-                    textSize = 12.5f
-                    setTextColor(p.textPrimary)
-                    setPadding(0, dp(2), 0, dp(8))
-                })
-            }
-            detailsContainer.addView(cmtBox)
+        // Queue | Up next switcher (Comments removed as requested!)
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(14), 0, dp(8))
         }
+        tabRow.addView(chipBtn("Queue (${PlayerHolder.queue.size})", active = showQueueInSheet) {
+            showQueueInSheet = true
+            renderDetailsSheet()
+        })
+        tabRow.addView(spaceW(dp(8)))
+        tabRow.addView(chipBtn("Up next (${relatedVideos.size})", active = !showQueueInSheet) {
+            showQueueInSheet = false
+            renderDetailsSheet()
+        })
+        if (showQueueInSheet && PlayerHolder.queue.isNotEmpty()) {
+            tabRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            tabRow.addView(chipBtn("Clear") {
+                PlayerHolder.queue.clear()
+                PlayerHolder.queueIndex = -1
+                renderDetailsSheet()
+            })
+        }
+        detailsContainer.addView(tabRow)
 
-        // Up next / Related section
-        if (relatedVideos.isNotEmpty()) {
-            detailsContainer.addView(sectionLabel("Up next"))
+        if (showQueueInSheet) {
+            if (PlayerHolder.queue.isEmpty()) {
+                detailsContainer.addView(TextView(this).apply {
+                    text = "Queue is empty. Tap +Q on any video or switch to Up next."
+                    textSize = 12f
+                    setTextColor(p.textMuted)
+                })
+            } else {
+                for (i in PlayerHolder.queue.indices) {
+                    val qv = PlayerHolder.queue[i]
+                    val isNow = i == PlayerHolder.queueIndex || qv.optString("id") == videoId
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = cardDrawable()
+                        setPadding(dp(10), dp(8), dp(8), dp(8))
+                    }
+                    val info = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        isFocusable = true
+                        isClickable = true
+                        setOnClickListener {
+                            PlayerHolder.queueIndex = i
+                            switchToVideo(qv)
+                        }
+                    }
+                    info.addView(TextView(this).apply {
+                        text = (if (isNow) "▶ " else "${i + 1}. ") + qv.optString("title", "Video")
+                        textSize = 13f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(if (isNow) (if (WatchkittyCore.isLightTheme) p.frame else p.accent) else p.textPrimary)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    info.addView(TextView(this).apply {
+                        text = qv.optString("channel_name", "")
+                        textSize = 11f
+                        setTextColor(p.textSecondary)
+                        maxLines = 1
+                    })
+                    card.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    card.addView(spaceW(dp(4)))
+                    card.addView(chipBtn("▲") { PlayerHolder.moveItem(i, -1); renderDetailsSheet() })
+                    card.addView(spaceW(dp(3)))
+                    card.addView(chipBtn("▼") { PlayerHolder.moveItem(i, 1); renderDetailsSheet() })
+                    card.addView(spaceW(dp(3)))
+                    card.addView(chipBtn("×") { PlayerHolder.removeAt(i); renderDetailsSheet() })
+                    detailsContainer.addView(card)
+                    detailsContainer.addView(spaceH(dp(6)))
+                }
+            }
+        } else {
             for (v in relatedVideos.take(15)) {
                 detailsContainer.addView(relatedCard(v))
                 detailsContainer.addView(spaceH(dp(8)))
@@ -794,7 +1057,7 @@ class PlayerActivity : Activity() {
         textSize = 14.5f
         setTypeface(null, Typeface.BOLD)
         setTextColor(pal().textPrimary)
-        setPadding(0, dp(14), 0, dp(6))
+        setPadding(0, dp(12), 0, dp(6))
     }
 
     private fun relatedCard(v: JSONObject): View {
@@ -808,8 +1071,6 @@ class PlayerActivity : Activity() {
             isClickable = true
             setOnClickListener { switchToVideo(v) }
         }
-        val tw = dp(122)
-        val th = dp(68)
         val thumb = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             setBackgroundColor(p.elevated)
@@ -821,7 +1082,7 @@ class PlayerActivity : Activity() {
                 if (bmp != null) uiHandler.post { thumb.setImageBitmap(bmp) }
             }
         }
-        row.addView(thumb, LinearLayout.LayoutParams(tw, th))
+        row.addView(thumb, LinearLayout.LayoutParams(dp(120), dp(68)))
         row.addView(spaceW(dp(10)))
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         info.addView(TextView(this).apply {
@@ -845,24 +1106,134 @@ class PlayerActivity : Activity() {
         row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(spaceW(dp(6)))
         row.addView(chipBtn("+Q") {
-            val c = PlayerHolder.addToQueue(v)
-            Toast.makeText(this, "Queued ($c)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Queued (${PlayerHolder.addToQueue(v)})", Toast.LENGTH_SHORT).show()
+            renderDetailsSheet()
         })
         return row
     }
 
-    private fun showQualityDialog() {
-        val options = mutableListOf("2160p", "1440p", "1080p", "720p", "480p", "360p", "Audio only")
+    private fun showTimestampJumpDialog() {
+        val exo = player ?: return
+        val curSec = exo.currentPosition / 1000L
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+        val input = EditText(this).apply {
+            hint = "Enter MM:SS, HH:MM:SS, or seconds (e.g. 12:30)"
+            setText(WatchkittyCore.formatDuration(curSec).ifEmpty { "0:00" })
+            setSelectAllOnFocus(true)
+        }
+        box.addView(input)
+
+        val quickRow = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; setPadding(0, dp(8), 0, 0) }
+        val qr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (delta in listOf(-60L, -30L, -10L, 10L, 30L, 60L)) {
+            val label = if (delta > 0) "+${delta}s" else "${delta}s"
+            qr.addView(chipBtn(label) {
+                val target = (exo.currentPosition + delta * 1000L).coerceIn(0L, exo.duration.coerceAtLeast(0L))
+                exo.seekTo(target)
+                showHud("Seek ${WatchkittyCore.formatDuration(target / 1000L)}")
+            })
+            qr.addView(spaceW(dp(6)))
+        }
+        quickRow.addView(qr)
+        box.addView(quickRow)
+
         AlertDialog.Builder(this)
-            .setTitle("Select Quality")
-            .setItems(options.toTypedArray()) { _, which ->
+            .setTitle("Jump to timestamp")
+            .setView(box)
+            .setPositiveButton("Go") { _, _ ->
+                val sec = WatchkittyCore.parseTimestampInput(input.text.toString())
+                if (sec == null) {
+                    Toast.makeText(this, "Invalid timestamp format", Toast.LENGTH_SHORT).show()
+                } else {
+                    val durMs = exo.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                    exo.seekTo((sec * 1000.0).toLong().coerceIn(0L, durMs))
+                    showHud("Jumped to ${WatchkittyCore.formatDuration(sec.toLong()).ifEmpty { "0:00" }}")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showAdvancedControlsDialog() {
+        val exo = player ?: return
+        val curS = exo.currentPosition / 1000.0
+        val items = arrayOf(
+            "Loop mode: ${PlayerHolder.loopMode.label} (tap to cycle)",
+            "Set A–B loop start (A = ${WatchkittyCore.formatDuration(curS.toLong()).ifEmpty { "0:00" }})",
+            "Set A–B loop end (B = ${WatchkittyCore.formatDuration(curS.toLong()).ifEmpty { "0:00" }})",
+            "Clear A–B loop",
+            "Sleep timer: Off",
+            "Sleep timer: 15 minutes",
+            "Sleep timer: 30 minutes",
+            "Sleep timer: 60 minutes",
+            "Sleep timer: End of this video",
+            "Jump to timestamp…"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Advanced Playback Controls")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> PlayerHolder.setLoop(PlayerHolder.loopMode.next())
+                    1 -> {
+                        PlayerHolder.abLoopStartSec = curS
+                        if (PlayerHolder.abLoopEndSec != null && PlayerHolder.abLoopEndSec!! <= curS) {
+                            PlayerHolder.abLoopEndSec = null
+                        }
+                        showHud("A set at ${WatchkittyCore.formatDuration(curS.toLong())}")
+                    }
+                    2 -> {
+                        if (PlayerHolder.abLoopStartSec == null) PlayerHolder.abLoopStartSec = 0.0
+                        if (curS > PlayerHolder.abLoopStartSec!!) {
+                            PlayerHolder.abLoopEndSec = curS
+                            showHud("A–B loop active")
+                        } else {
+                            Toast.makeText(this, "Point B must be after Point A", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    3 -> { PlayerHolder.clearAbLoop(); showHud("A–B loop cleared") }
+                    4 -> { PlayerHolder.sleepTimerDeadlineMs = null; PlayerHolder.sleepAtEndOfVideo = false; showHud("Sleep timer off") }
+                    5 -> { PlayerHolder.sleepAtEndOfVideo = false; PlayerHolder.sleepTimerDeadlineMs = System.currentTimeMillis() + 15 * 60_000L; showHud("Sleep in 15m") }
+                    6 -> { PlayerHolder.sleepAtEndOfVideo = false; PlayerHolder.sleepTimerDeadlineMs = System.currentTimeMillis() + 30 * 60_000L; showHud("Sleep in 30m") }
+                    7 -> { PlayerHolder.sleepAtEndOfVideo = false; PlayerHolder.sleepTimerDeadlineMs = System.currentTimeMillis() + 60 * 60_000L; showHud("Sleep in 60m") }
+                    8 -> { PlayerHolder.sleepTimerDeadlineMs = null; PlayerHolder.sleepAtEndOfVideo = true; showHud("Sleep at end of video") }
+                    9 -> showTimestampJumpDialog()
+                }
+                renderDetailsSheet()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showQueueDialog() {
+        val titles = if (PlayerHolder.queue.isEmpty()) arrayOf("Queue is empty")
+        else PlayerHolder.queue.mapIndexed { i, o ->
+            (if (i == PlayerHolder.queueIndex || o.optString("id") == videoId) "▶ " else "${i + 1}. ") + o.optString("title", "Video")
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Playback Queue (${PlayerHolder.queue.size})")
+            .setItems(titles) { _, idx ->
+                val v = PlayerHolder.queue.getOrNull(idx) ?: return@setItems
+                PlayerHolder.queueIndex = idx
+                switchToVideo(v)
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showQualityDialog() {
+        val options = arrayOf("2160p", "1440p", "1080p", "720p", "480p", "360p", "Audio only")
+        AlertDialog.Builder(this)
+            .setTitle("Select Quality (persists across autoplay/loops)")
+            .setItems(options) { _, which ->
                 val sel = options[which]
                 if (sel == "Audio only") {
-                    if (!audioOnlyMode) toggleAudioOnlyMode()
+                    if (!PlayerHolder.audioOnlyMode) toggleAudioOnlyMode()
                 } else {
-                    audioOnlyMode = false
                     PlayerHolder.audioOnlyMode = false
-                    selectedQualityOverride = sel
+                    PlayerHolder.sessionQualityOverride = sel
                     updateAudioOnlyUi()
                     renderDetailsSheet()
                     loadStreams(forceRefresh = false, resumeSec = (player?.currentPosition ?: 0L) / 1000.0)
@@ -891,9 +1262,7 @@ class PlayerActivity : Activity() {
                 selectedCaptionUrl = urls[which]
                 selectedCaptionLang = langs[which]
                 renderDetailsSheet()
-                currentStreams?.let {
-                    applyMediaSource(it, (player?.currentPosition ?: 0L) / 1000.0)
-                }
+                currentStreams?.let { applyMediaSource(it, (player?.currentPosition ?: 0L) / 1000.0) }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -940,8 +1309,7 @@ class PlayerActivity : Activity() {
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 val gc = prefs.optJSONObject("gesture_config")
-                val w = playerView.width.coerceAtLeast(1).toFloat()
-                val frac = e.x / w
+                val frac = e.x / playerView.width.coerceAtLeast(1).toFloat()
                 val action = when {
                     frac < 0.35f -> gc?.optString("double_tap_left", "SeekBackward") ?: "SeekBackward"
                     frac > 0.65f -> gc?.optString("double_tap_right", "SeekForward") ?: "SeekForward"
@@ -953,8 +1321,7 @@ class PlayerActivity : Activity() {
 
             override fun onLongPress(e: MotionEvent) {
                 val gc = prefs.optJSONObject("gesture_config")
-                val action = gc?.optString("long_press", "SpeedBurst2x") ?: "SpeedBurst2x"
-                executeGestureAction(action, isLongPress = true)
+                executeGestureAction(gc?.optString("long_press", "SpeedBurst2x") ?: "SpeedBurst2x", isLongPress = true)
             }
         })
 
@@ -962,35 +1329,28 @@ class PlayerActivity : Activity() {
             if (event.actionMasked == MotionEvent.ACTION_DOWN &&
                 playerView.isControllerFullyVisible &&
                 event.y > playerView.height - dp(80)
-            ) {
-                return@setOnTouchListener false
-            }
+            ) return@setOnTouchListener false
 
             gestureDetector.onTouchEvent(event)
             val gc = prefs.optJSONObject("gesture_config")
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = event.x; downY = event.y
-                    lastDragX = event.x; lastDragY = event.y
+                    downX = event.x; downY = event.y; lastDragX = event.x; lastDragY = event.y
                     dragMode = DragMode.NONE
                     dragSeekTargetMs = player?.currentPosition ?: 0L
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.x - downX
-                    val dy = event.y - downY
+                    val dx = event.x - downX; val dy = event.y - downY
                     if (dragMode == DragMode.NONE && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragMode = if (abs(dx) > abs(dy)) DragMode.HORIZONTAL
-                        else if (downX < playerView.width / 2f) DragMode.VERTICAL_LEFT
-                        else DragMode.VERTICAL_RIGHT
+                        else if (downX < playerView.width / 2f) DragMode.VERTICAL_LEFT else DragMode.VERTICAL_RIGHT
                     }
-                    val stepDx = event.x - lastDragX
-                    val stepDy = lastDragY - event.y
+                    val stepDx = event.x - lastDragX; val stepDy = lastDragY - event.y
                     lastDragX = event.x; lastDragY = event.y
                     when (dragMode) {
                         DragMode.HORIZONTAL -> {
-                            val hAction = gc?.optString("horizontal_swipe", "Seek") ?: "Seek"
                             val exo = player
-                            if (hAction == "Seek" && exo != null && exo.duration > 0) {
+                            if ((gc?.optString("horizontal_swipe", "Seek") ?: "Seek") == "Seek" && exo != null && exo.duration > 0) {
                                 val deltaMs = ((stepDx / playerView.width.coerceAtLeast(1)) * 90_000f).toLong()
                                 dragSeekTargetMs = (dragSeekTargetMs + deltaMs).coerceIn(0L, exo.duration)
                                 showHud("Seek ${WatchkittyCore.formatDuration(dragSeekTargetMs / 1000L)}")
@@ -1004,9 +1364,7 @@ class PlayerActivity : Activity() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (isLongPressBurst) {
                         val restore = preBurstSpeed ?: 1.0f
-                        preBurstSpeed = null
-                        isLongPressBurst = false
-                        currentSpeed = restore
+                        preBurstSpeed = null; isLongPressBurst = false; currentSpeed = restore
                         player?.playbackParameters = PlaybackParameters(restore)
                         renderDetailsSheet()
                         showHud("Speed ${restore}x")
@@ -1026,9 +1384,7 @@ class PlayerActivity : Activity() {
         when (action) {
             "Brightness" -> {
                 brightnessFrac = (brightnessFrac + stepDy / (h * 0.8f)).coerceIn(0.05f, 1.0f)
-                val lp = window.attributes
-                lp.screenBrightness = brightnessFrac
-                window.attributes = lp
+                val lp = window.attributes; lp.screenBrightness = brightnessFrac; window.attributes = lp
                 showHud("Brightness ${(brightnessFrac * 100).toInt()}%")
             }
             "Volume" -> {
@@ -1037,9 +1393,7 @@ class PlayerActivity : Activity() {
                 val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
                 val threshold = h * 0.04f
                 if (abs(stepDy) > 1f) {
-                    val delta = (stepDy / threshold).toInt().let {
-                        if (it == 0 && abs(stepDy) > 4f) (if (stepDy > 0) 1 else -1) else it
-                    }
+                    val delta = (stepDy / threshold).toInt().let { if (it == 0 && abs(stepDy) > 4f) (if (stepDy > 0) 1 else -1) else it }
                     if (delta != 0) {
                         val next = (cur + delta).coerceIn(0, max)
                         am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
@@ -1052,51 +1406,23 @@ class PlayerActivity : Activity() {
 
     private fun executeGestureAction(action: String, isLongPress: Boolean) {
         val exo = player ?: return
-        val gc = prefs.optJSONObject("gesture_config")
-        val stepMs = (gc?.optInt("seek_step_seconds", 10) ?: 10).coerceAtLeast(1) * 1000L
+        val stepMs = (prefs.optJSONObject("gesture_config")?.optInt("seek_step_seconds", 10) ?: 10).coerceAtLeast(1) * 1000L
         when (action) {
-            "TogglePause" -> {
-                exo.playWhenReady = !exo.playWhenReady
-                showHud(if (exo.playWhenReady) "Playing" else "Paused")
-            }
-            "SeekBackward" -> {
-                exo.seekTo((exo.currentPosition - stepMs).coerceAtLeast(0L))
-                showHud("-${stepMs / 1000}s")
-            }
-            "SeekForward" -> {
-                exo.seekTo((exo.currentPosition + stepMs).coerceAtMost(exo.duration.coerceAtLeast(0L)))
-                showHud("+${stepMs / 1000}s")
-            }
+            "TogglePause" -> { exo.playWhenReady = !exo.playWhenReady; showHud(if (exo.playWhenReady) "Playing" else "Paused") }
+            "SeekBackward" -> { exo.seekTo((exo.currentPosition - stepMs).coerceAtLeast(0L)); showHud("-${stepMs / 1000}s") }
+            "SeekForward" -> { exo.seekTo((exo.currentPosition + stepMs).coerceAtMost(exo.duration.coerceAtLeast(0L))); showHud("+${stepMs / 1000}s") }
             "ToggleMute" -> {
-                if (exo.volume > 0f) {
-                    preMuteVolume = exo.volume
-                    exo.volume = 0f
-                    showHud("Muted")
-                } else {
-                    exo.volume = if (preMuteVolume > 0f) preMuteVolume else 1f
-                    showHud("Unmuted")
-                }
+                if (exo.volume > 0f) { preMuteVolume = exo.volume; exo.volume = 0f; showHud("Muted") }
+                else { exo.volume = if (preMuteVolume > 0f) preMuteVolume else 1f; showHud("Unmuted") }
             }
-            "ManualSkip" -> {
-                manualSkipCurrent()
-                showHud("Skipped segment")
-            }
+            "ManualSkip" -> { manualSkipCurrent(); showHud("Skipped segment") }
             "ToggleAudioOnly" -> toggleAudioOnlyMode()
             "SpeedBurst2x" -> {
                 if (isLongPress) {
-                    if (!isLongPressBurst) {
-                        preBurstSpeed = currentSpeed
-                        isLongPressBurst = true
-                        currentSpeed = 2.0f
-                        exo.playbackParameters = PlaybackParameters(2.0f)
-                        showHud("2.0x speed")
-                    }
+                    if (!isLongPressBurst) { preBurstSpeed = currentSpeed; isLongPressBurst = true; currentSpeed = 2.0f; exo.playbackParameters = PlaybackParameters(2.0f); showHud("2.0x speed") }
                 } else {
                     val next = if (abs(currentSpeed - 2.0f) < 0.05f) 1.0f else 2.0f
-                    currentSpeed = next
-                    exo.playbackParameters = PlaybackParameters(next)
-                    renderDetailsSheet()
-                    showHud("Speed ${next}x")
+                    currentSpeed = next; exo.playbackParameters = PlaybackParameters(next); renderDetailsSheet(); showHud("Speed ${next}x")
                 }
             }
         }
@@ -1110,7 +1436,6 @@ class PlayerActivity : Activity() {
         showHud(if (PlayerHolder.autoplayEnabled) "Autoplay ON" else "Autoplay OFF")
     }
 
-    /** Audit bug fix: reset SponsorBlock segments, saved state, chapters, comments & captions when switching video! */
     private fun switchToVideo(next: JSONObject) {
         saveProgressNow()
         videoSummary = next
@@ -1134,44 +1459,44 @@ class PlayerActivity : Activity() {
         sponsorBar.durationSec = 0.0
         sponsorBar.invalidate()
         skippedUuids.clear()
-        commentsList = emptyList()
-        chaptersList = emptyList()
+        timestampsList = emptyList()
         relatedVideos = emptyList()
-        refreshAttempted = false
+        PlayerHolder.clearAbLoop()
+        refreshAttempts = 0
         lastSavedPos = 0.0
 
         renderDetailsSheet()
         showHud("Up next: ${next.optString("title", "")}")
+        // Preserve PlayerHolder.audioOnlyMode & PlayerHolder.sessionQualityOverride across transitions!
         loadVideoData(resumingSame = false)
     }
 
     private fun playNextAuto() {
-        val next = PlayerHolder.nextInQueue() ?: relatedVideos.firstOrNull()
+        val next = PlayerHolder.nextInQueue(wrap = PlayerHolder.loopMode == PlayerHolder.LoopMode.QUEUE) ?: relatedVideos.firstOrNull()
         if (next != null) switchToVideo(next) else showHud("End of queue")
     }
 
     private fun playPrev() {
-        val prev = PlayerHolder.prevInQueue()
-        if (prev != null) switchToVideo(prev)
+        PlayerHolder.prevInQueue()?.let { switchToVideo(it) }
     }
 
     private fun updateAudioOnlyUi() {
-        audioOnlyCard.visibility = if (audioOnlyMode) View.VISIBLE else View.GONE
+        audioOnlyCard.visibility = if (PlayerHolder.audioOnlyMode) View.VISIBLE else View.GONE
         audioCardTitle.text = videoSummary.optString("title", "")
         audioCardSub.text = videoSummary.optString("channel_name", "")
-        if (audioOnlyMode) playerView.showController()
+        if (PlayerHolder.audioOnlyMode) playerView.showController()
     }
 
     private fun toggleAudioOnlyMode() {
         val exo = player ?: return
         val resumeSec = exo.currentPosition / 1000.0
-        audioOnlyMode = !audioOnlyMode
-        PlayerHolder.audioOnlyMode = audioOnlyMode
+        PlayerHolder.audioOnlyMode = !PlayerHolder.audioOnlyMode
         updateAudioOnlyUi()
         renderDetailsSheet()
-        showHud(if (audioOnlyMode) "Audio-only ON (no video fetched)" else "Video + Audio mode")
+        updatePipParams()
+        showHud(if (PlayerHolder.audioOnlyMode) "Audio-only ON (persists)" else "Video + Audio mode")
         loadStreams(forceRefresh = false, resumeSec = resumeSec)
-        if (backgroundPlayEnabled) startBgServiceSafely()
+        startBgServiceSafely()
     }
 
     private fun showDownloadDialog() {
@@ -1187,7 +1512,7 @@ class PlayerActivity : Activity() {
     private fun startDownload(mode: String) {
         val title = videoSummary.optString("title", videoId)
         val channelName = videoSummary.optString("channel_name", "")
-        val prefQ = selectedQualityOverride ?: prefs.optString("default_quality", "720p")
+        val prefQ = PlayerHolder.sessionQualityOverride ?: prefs.optString("default_quality", "720p")
         val quality = if (mode == "audio_only") "audio" else if (prefQ == "audio") "720p" else prefQ
 
         Toast.makeText(this, "Downloading ($mode)…", Toast.LENGTH_SHORT).show()
@@ -1218,8 +1543,8 @@ class PlayerActivity : Activity() {
 
     private fun loadStreams(forceRefresh: Boolean, resumeSec: Double) {
         val targetId = videoId
-        val preferred = if (audioOnlyMode) "audio" else (selectedQualityOverride ?: prefs.optString("default_quality", "720p"))
-        setStatus(if (audioOnlyMode) "Resolving audio-only stream…" else "Resolving streams…")
+        val preferred = if (PlayerHolder.audioOnlyMode) "audio" else (PlayerHolder.sessionQualityOverride ?: prefs.optString("default_quality", "720p"))
+        setStatus(if (PlayerHolder.audioOnlyMode) "Resolving audio-only stream…" else "Resolving streams…")
         WatchkittyCore.executor.execute {
             val res = WatchkittyCore.resolveStreams(targetId, preferred, forceRefresh)
             uiHandler.post {
@@ -1240,14 +1565,21 @@ class PlayerActivity : Activity() {
         val audioUrl = if (streams.isNull("audio_url")) "" else streams.optString("audio_url", "")
         val hlsUrl = if (streams.isNull("hls_manifest_url")) "" else streams.optString("hls_manifest_url", "")
 
+        // Match exact InnerTube client User-Agent & Referer (omit Referer on Android/AndroidVR/iOS URLs!)
+        val ua = streams.optString("user_agent", "").takeIf { it.isNotEmpty() && it != "null" }
+            ?: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        val ref = streams.optString("referer", "").takeIf { it.isNotEmpty() && it != "null" }
+
         val dsf = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15")
-            .setDefaultRequestProperties(mapOf("Referer" to "https://www.youtube.com/"))
+            .setUserAgent(ua)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
             .setAllowCrossProtocolRedirects(true)
+        if (ref != null) {
+            dsf.setDefaultRequestProperties(mapOf("Referer" to ref))
+        }
 
-        var mediaSource = if (audioOnlyMode) {
+        var mediaSource = if (PlayerHolder.audioOnlyMode) {
             val aFmt = streams.optJSONObject("audio_format")
             val br = aFmt?.optLong("bitrate", 0L)?.div(1000L) ?: 0L
             val codec = aFmt?.optString("codec", "audio") ?: "audio"
@@ -1264,7 +1596,6 @@ class PlayerActivity : Activity() {
             ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(Uri.parse(videoUrl)))
         }
 
-        // Optional external YouTube captions (`timedtext`) merged cleanly via SingleSampleMediaSource
         val subRaw = selectedCaptionUrl
         if (!subRaw.isNullOrEmpty()) {
             val vttUrl = if (subRaw.contains("fmt=")) subRaw else {
@@ -1276,8 +1607,7 @@ class PlayerActivity : Activity() {
                 .setLanguage(selectedCaptionLang ?: "en")
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
-            val subSrc = SingleSampleMediaSource.Factory(dsf).createMediaSource(subCfg, C.TIME_UNSET)
-            mediaSource = MergingMediaSource(mediaSource, subSrc)
+            mediaSource = MergingMediaSource(mediaSource, SingleSampleMediaSource.Factory(dsf).createMediaSource(subCfg, C.TIME_UNSET))
         }
 
         exo.setMediaSource(mediaSource)
@@ -1285,14 +1615,15 @@ class PlayerActivity : Activity() {
         if (resumeSec > 2.0) exo.seekTo((resumeSec * 1000.0).toLong())
         exo.playWhenReady = true
         setStatus("")
-        if (backgroundPlayEnabled) startBgServiceSafely()
+        updatePipParams()
+        startBgServiceSafely()
     }
 
     private fun startBgServiceSafely() {
         try { BackgroundPlaybackService.startOrUpdate(this) } catch (_: Exception) {}
     }
 
-    private fun evaluateSponsorBlockAndProgress() {
+    private fun evaluateTick() {
         val exo = player ?: return
         val posSec = exo.currentPosition / 1000.0
         val durSec = (exo.duration.coerceAtLeast(0L)) / 1000.0
@@ -1300,6 +1631,24 @@ class PlayerActivity : Activity() {
         if (durSec > 0.0) sponsorBar.durationSec = durSec
         sponsorBar.invalidate()
 
+        // Sleep timer check
+        PlayerHolder.sleepTimerDeadlineMs?.let { dl ->
+            if (System.currentTimeMillis() >= dl) {
+                PlayerHolder.sleepTimerDeadlineMs = null
+                exo.playWhenReady = false
+                showHud("Sleep timer paused playback")
+                renderDetailsSheet()
+            }
+        }
+
+        // A–B loop check
+        val a = PlayerHolder.abLoopStartSec
+        val b = PlayerHolder.abLoopEndSec
+        if (a != null && b != null && b > a + 0.5 && posSec >= b) {
+            exo.seekTo((a * 1000.0).toLong())
+        }
+
+        // SponsorBlock auto-skip check
         val sbEnabled = prefs.optBoolean("sponsorblock_enabled", true)
         val autoSkip = prefs.optBoolean("sponsorblock_auto_skip", true)
         val catsObj = sbPrefs.optJSONObject("categories")
@@ -1324,7 +1673,7 @@ class PlayerActivity : Activity() {
                 }
             }
         }
-        if (inSeg != null) {
+        if (inSeg != null && !isInPip) {
             skipBtn.text = "Skip ${inSeg.category}"
             skipBtn.visibility = View.VISIBLE
         } else {
@@ -1348,7 +1697,7 @@ class PlayerActivity : Activity() {
 
     private fun cycleSpeed() {
         val exo = player ?: return
-        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f)
         val idx = speeds.indexOfFirst { abs(it - currentSpeed) < 0.05f }
         currentSpeed = speeds[(idx + 1) % speeds.size]
         exo.playbackParameters = PlaybackParameters(currentSpeed)
@@ -1376,27 +1725,19 @@ class PlayerActivity : Activity() {
         val exo = player
         if (exo != null) {
             when (keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    exo.playWhenReady = !exo.playWhenReady
-                    return true
-                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { exo.playWhenReady = !exo.playWhenReady; return true }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (isLandscapeNow() && !playerView.isControllerFullyVisible) {
-                        exo.seekTo((exo.currentPosition + 10_000L).coerceAtMost(exo.duration.coerceAtLeast(0L)))
-                        return true
+                        exo.seekTo((exo.currentPosition + 10_000L).coerceAtMost(exo.duration.coerceAtLeast(0L))); return true
                     }
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (isLandscapeNow() && !playerView.isControllerFullyVisible) {
-                        exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L))
-                        return true
+                        exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L)); return true
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER -> {
-                    if (isLandscapeNow() && !playerView.isControllerFullyVisible) {
-                        playerView.showController()
-                        return true
-                    }
+                    if (isLandscapeNow() && !playerView.isControllerFullyVisible) { playerView.showController(); return true }
                 }
             }
         }
@@ -1406,10 +1747,8 @@ class PlayerActivity : Activity() {
     override fun onPause() {
         super.onPause()
         saveProgressNow()
-        if (backgroundPlayEnabled && player?.playWhenReady == true) {
+        if (isInPip || PlayerHolder.floatingMiniActive || PlayerHolder.audioOnlyMode || player?.playWhenReady == true) {
             startBgServiceSafely()
-        } else if (!backgroundPlayEnabled) {
-            player?.pause()
         }
     }
 
@@ -1417,10 +1756,11 @@ class PlayerActivity : Activity() {
         uiHandler.removeCallbacks(tickRunnable)
         uiHandler.removeCallbacks(hideHudRunnable)
         saveProgressNow()
+        try { unregisterReceiver(pipReceiver) } catch (_: Exception) {}
         playerListener?.let { player?.removeListener(it) }
         playerListener = null
         playerView.player = null
-        if (!backgroundPlayEnabled && isFinishing) {
+        if (closingExplicitly) {
             BackgroundPlaybackService.stop(this)
             PlayerHolder.release()
         }

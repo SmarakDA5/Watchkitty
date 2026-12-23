@@ -91,6 +91,141 @@ object WatchkittyCore {
             if (strokePx > 0) setStroke(strokePx, strokeColor)
         }
 
+    /**
+     * Android 15+ (targetSdk 35) forces edge-to-edge layout. Apply real status-bar / cutout /
+     * navigation-bar / IME insets safely on API 21–36 without double-padding on repeated dispatches.
+     */
+    @Suppress("DEPRECATION")
+    fun applySystemBarInsets(
+        activity: android.app.Activity,
+        root: android.view.View,
+        topView: android.view.View?,
+        bottomView: android.view.View?,
+        forceDarkBars: Boolean = false
+    ) {
+        val pal = palette()
+        val lightBars = !forceDarkBars && isLightTheme
+        val win = activity.window
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                win.statusBarColor = if (forceDarkBars) android.graphics.Color.BLACK else pal.surface
+                win.navigationBarColor = if (forceDarkBars) android.graphics.Color.BLACK else pal.surface
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val ctrl = win.insetsController
+                val mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                ctrl?.setSystemBarsAppearance(if (lightBars) mask else 0, mask)
+            } else if (android.os.Build.VERSION.SDK_INT >= 23) {
+                var flags = win.decorView.systemUiVisibility
+                flags = if (lightBars) {
+                    flags or android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                } else {
+                    flags and android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    flags = if (lightBars) {
+                        flags or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                    } else {
+                        flags and android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                    }
+                }
+                win.decorView.systemUiVisibility = flags
+            }
+        } catch (_: Exception) {}
+
+        val topBaseL = topView?.paddingLeft ?: 0
+        val topBaseT = topView?.paddingTop ?: 0
+        val topBaseR = topView?.paddingRight ?: 0
+        val topBaseB = topView?.paddingBottom ?: 0
+
+        val botBaseL = bottomView?.paddingLeft ?: 0
+        val botBaseT = bottomView?.paddingTop ?: 0
+        val botBaseR = bottomView?.paddingRight ?: 0
+        val botBaseB = bottomView?.paddingBottom ?: 0
+
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val topInset: Int
+            val botInset: Int
+            val leftInset: Int
+            val rightInset: Int
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(
+                    android.view.WindowInsets.Type.statusBars() or
+                        android.view.WindowInsets.Type.displayCutout()
+                )
+                val nav = insets.getInsets(
+                    android.view.WindowInsets.Type.navigationBars() or
+                        android.view.WindowInsets.Type.ime()
+                )
+                topInset = bars.top
+                botInset = nav.bottom
+                leftInset = maxOf(bars.left, nav.left)
+                rightInset = maxOf(bars.right, nav.right)
+            } else {
+                topInset = insets.systemWindowInsetTop
+                botInset = insets.systemWindowInsetBottom
+                leftInset = insets.systemWindowInsetLeft
+                rightInset = insets.systemWindowInsetRight
+            }
+            if (topView != null && topView === bottomView) {
+                topView.setPadding(
+                    topBaseL + leftInset,
+                    topBaseT + topInset,
+                    topBaseR + rightInset,
+                    botBaseB + botInset
+                )
+            } else {
+                topView?.setPadding(topBaseL + leftInset, topBaseT + topInset, topBaseR + rightInset, topBaseB)
+                bottomView?.setPadding(botBaseL + leftInset, botBaseT, botBaseR + rightInset, botBaseB + botInset)
+            }
+            if (topView == null && bottomView == null) {
+                root.setPadding(leftInset, topInset, rightInset, botInset)
+            }
+            insets
+        }
+        root.requestApplyInsets()
+    }
+
+    /** Parse user input like "90", "1:35", or "1:02:03" into seconds. */
+    fun parseTimestampInput(raw: String): Double? {
+        val t = raw.trim()
+        if (t.isEmpty()) return null
+        if (!t.contains(':')) {
+            return t.toDoubleOrNull()?.takeIf { it >= 0.0 }
+        }
+        val parts = t.split(':')
+        if (parts.size !in 2..3) return null
+        var secs = 0L
+        for (i in parts.indices) {
+            val v = parts[i].trim().toLongOrNull() ?: return null
+            if (v < 0 || (i > 0 && v >= 60)) return null
+            secs = secs * 60 + v
+        }
+        return secs.toDouble()
+    }
+
+    /** Extract clickable timestamps both from chapter lines AND inline occurrences in description. */
+    fun extractTimestamps(description: String, durationSec: Double): List<Pair<String, Double>> {
+        val chapters = parseChapters(description, durationSec)
+        if (chapters.isNotEmpty()) return chapters
+        val maxS = if (durationSec > 0) durationSec else Double.MAX_VALUE
+        val regex = Regex("""\b(\d{1,2}:[0-5]\d(?::[0-5]\d)?)\b""")
+        val out = mutableListOf<Pair<String, Double>>()
+        for (rawLine in description.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val m = regex.find(line) ?: continue
+            val secs = parseTimestampInput(m.groupValues[1]) ?: continue
+            if (secs > maxS) continue
+            if (out.any { kotlin.math.abs(it.second - secs) < 1.0 }) continue
+            val cleaned = line.replace(m.value, "").trim('(', ')', '[', ']', '-', '–', '—', ':', '|', ' ')
+            out.add((cleaned.ifEmpty { "Jump" }.take(38)) to secs)
+            if (out.size >= 30) break
+        }
+        return out.sortedBy { it.second }
+    }
+
     fun isTelevision(context: Context): Boolean {
         if (BuildConfig.FORCE_TV_MODE) return true
         val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager

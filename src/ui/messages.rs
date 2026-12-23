@@ -64,9 +64,12 @@ pub enum Message {
     // Video playback & loading
     OpenVideo(VideoSummary),
     VideoDetailsLoaded(String, Result<VideoDetails, String>),
-    CommentsLoaded(String, Result<Vec<crate::models::VideoComment>, String>),
     CopyVideoLink(String),
     ToggleLocalLike(String),
+    CycleLoopMode,
+    TimestampJumpChanged(String),
+    SubmitTimestampJump,
+    TogglePlayerSidebarQueue(bool),
     StreamsResolved {
         video_id: String,
         generation: u64,

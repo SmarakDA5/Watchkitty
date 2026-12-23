@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "watchkitty"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Watchkitty — native multiplatform YouTube client (Windows & Linux desktop via Iced + libmpv; Android & Android TV via watchkitty-jni)"
 

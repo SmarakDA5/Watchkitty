@@ -96,6 +96,8 @@ impl PlaybackController {
             start_seconds: start_seconds.max(0.0),
             title: video.title.clone(),
             hwdec,
+            user_agent: streams.user_agent.clone(),
+            referer: streams.referer.clone(),
         };
 
         self.player.load(req)?;
@@ -132,6 +134,8 @@ impl PlaybackController {
             start_seconds: resume_position.max(0.0),
             title,
             hwdec,
+            user_agent: streams.user_agent.clone(),
+            referer: streams.referer.clone(),
         })?;
         self.current_streams = Some(streams);
         self.end_notified = false;

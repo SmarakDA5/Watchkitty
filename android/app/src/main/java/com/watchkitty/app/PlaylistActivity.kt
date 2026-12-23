@@ -30,6 +30,7 @@ class PlaylistActivity : Activity() {
         }
         scroll.addView(body)
         setContentView(scroll)
+        WatchkittyCore.applySystemBarInsets(this, scroll, body, body)
         body.addView(TextView(this).apply {
             text = "Loading playlist…"
             setTextColor(p.textSecondary)

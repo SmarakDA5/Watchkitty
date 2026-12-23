@@ -118,6 +118,9 @@ pub fn select_best_pair(
                 all_formats,
                 captions,
                 hls_manifest_url,
+                user_agent: None,
+                referer: None,
+                client_name: None,
                 resolved_at_unix: now,
                 expires_at_unix: exp,
             });
@@ -155,6 +158,9 @@ pub fn select_best_pair(
                 all_formats,
                 captions,
                 hls_manifest_url,
+                user_agent: None,
+                referer: None,
+                client_name: None,
                 resolved_at_unix: now,
                 expires_at_unix: exp,
             });
@@ -211,6 +217,9 @@ pub fn select_best_pair(
         all_formats,
         captions,
         hls_manifest_url,
+        user_agent: None,
+        referer: None,
+        client_name: None,
         resolved_at_unix: now,
         expires_at_unix: exp,
     })

@@ -124,6 +124,8 @@ pub struct LoadMediaRequest {
     pub start_seconds: f64,
     pub title: String,
     pub hwdec: bool,
+    pub user_agent: Option<String>,
+    pub referer: Option<String>,
 }
 
 /// Media player trait decoupling PlaybackController and UI from libmpv internals.

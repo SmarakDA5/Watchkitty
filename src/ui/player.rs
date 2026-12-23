@@ -1,6 +1,6 @@
 use crate::models::{
     format_duration, DownloadMode, GestureConfig, ResolvedStreams, ThemeMode, VideoChapter,
-    VideoComment, VideoDetails, VideoSummary,
+    VideoDetails, VideoSummary,
 };
 use crate::player::{FrameBuffer, PlaybackStatus, PlayerSnapshot, TrackType};
 use crate::sponsorblock::{SkipSegment, SponsorBlockPreferences, SponsorCategory};
@@ -574,8 +574,12 @@ pub fn view<'a>(
     download_status: Option<&'a str>,
     is_liked: bool,
     chapters: &'a [VideoChapter],
-    comments: &'a [VideoComment],
-    comments_loading: bool,
+    loop_label: &'a str,
+    loop_active: bool,
+    jump_input: &'a str,
+    sidebar_show_queue: bool,
+    queue: &'a [VideoSummary],
+    queue_index: Option<usize>,
     thumbnails: &'a HashMap<String, iced::widget::image::Handle>,
 ) -> Element<'a, Message> {
     let t = PaletteTokens::for_mode(mode);
@@ -898,6 +902,13 @@ pub fn view<'a>(
     );
 
     controls_bottom = controls_bottom.push(
+        button(text(loop_label).size(11))
+            .padding([5, 11])
+            .style(toggle_button_style(mode, loop_active))
+            .on_press(Message::CycleLoopMode),
+    );
+
+    controls_bottom = controls_bottom.push(
         button(text(if audio_only_mode {
             "Audio only: ON"
         } else {
@@ -1198,105 +1209,58 @@ pub fn view<'a>(
         .into()
     };
 
-    // Chapters card (parsed from description timestamps)
-    let chapters_panel: Element<'a, Message> = if chapters.is_empty() {
+    // Timestamps / Chapters card + Jump-to-timestamp input (Comments removed!)
+    let timestamps_panel: Element<'a, Message> = if video.is_none() {
         Space::new().height(0).into()
     } else {
-        let mut ch_row = row![].spacing(8);
-        for ch in chapters.iter().take(18) {
-            ch_row = ch_row.push(
-                button(
-                    text(format!(
-                        "{}  {}",
-                        format_duration(ch.start_seconds),
-                        truncate_text(&ch.title, 28)
-                    ))
-                    .size(11),
-                )
-                .padding([5, 10])
-                .style(outline_button_style(mode))
-                .on_press(Message::SeekAbsolute(ch.start_seconds)),
-            );
-        }
-        container(
-            column![
-                text(format!("Chapters ({})", chapters.len()))
-                    .size(14)
-                    .color(t.text_primary),
-                ch_row.wrap(),
-            ]
-            .spacing(8),
-        )
-        .padding(14)
-        .width(Length::Fill)
-        .style(card_style(mode))
-        .into()
-    };
-
-    // Real read-only YouTube comments panel (no account required)
-    let comments_panel: Element<'a, Message> = if video.is_none() {
-        Space::new().height(0).into()
-    } else {
-        let mut c_col = column![
-            text(if comments_loading {
-                "Comments (loading…)".to_string()
-            } else {
-                format!("Comments ({})", comments.len())
-            })
-            .size(15)
-            .color(t.text_primary),
-        ]
-        .spacing(10);
-
-        if comments.is_empty() && !comments_loading {
-            c_col = c_col.push(muted_text(
-                "No comments loaded or comments are disabled for this video.",
-                mode,
-                12.0,
-            ));
-        } else {
-            for c in comments.iter().take(25) {
-                let author_label = if c.is_channel_owner {
-                    format!("{} (Creator)", c.author_name)
-                } else if c.is_pinned {
-                    format!("{} (Pinned)", c.author_name)
+        let mut t_col = column![
+            row![
+                text(if chapters.is_empty() {
+                    "Jump to timestamp".to_string()
                 } else {
-                    c.author_name.clone()
-                };
-                let meta = join_meta(&[
-                    c.published_text.as_deref(),
-                    c.like_count_text.as_deref(),
-                ]);
-                c_col = c_col.push(
-                    container(
-                        column![
-                            row![
-                                text(author_label)
-                                    .size(12)
-                                    .color(if c.is_channel_owner {
-                                        t.accent
-                                    } else {
-                                        t.text_primary
-                                    }),
-                                Space::new().width(8),
-                                muted_text(meta, mode, 11.0),
-                            ]
-                            .align_y(Alignment::Center),
-                            text(truncate_text(&c.text, 420))
-                                .size(12)
-                                .color(t.text_secondary),
-                        ]
-                        .spacing(4),
+                    format!("Timestamps / Chapters ({})", chapters.len())
+                })
+                .size(14)
+                .color(t.text_primary),
+                Space::new().width(Length::Fill),
+                text_input("MM:SS or HH:MM:SS", jump_input)
+                    .on_input(Message::TimestampJumpChanged)
+                    .on_submit(Message::SubmitTimestampJump)
+                    .width(Length::Fixed(160.0))
+                    .padding([5, 8])
+                    .size(12),
+                button(text("Go").size(12))
+                    .padding([5, 12])
+                    .style(primary_button_style(mode))
+                    .on_press(Message::SubmitTimestampJump),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
+
+        if !chapters.is_empty() {
+            let mut ch_row = row![].spacing(8);
+            for ch in chapters.iter().take(24) {
+                ch_row = ch_row.push(
+                    button(
+                        text(format!(
+                            "{}  {}",
+                            format_duration(ch.start_seconds),
+                            truncate_text(&ch.title, 28)
+                        ))
+                        .size(11),
                     )
-                    .padding(10)
-                    .width(Length::Fill)
-                    .style(elevated_style(mode)),
+                    .padding([5, 10])
+                    .style(outline_button_style(mode))
+                    .on_press(Message::SeekAbsolute(ch.start_seconds)),
                 );
             }
+            t_col = t_col.push(ch_row.wrap());
         }
 
-        container(c_col)
-            .padding(16)
+        container(t_col)
+            .padding(14)
             .width(Length::Fill)
             .style(card_style(mode))
             .into()
@@ -1309,8 +1273,7 @@ pub fn view<'a>(
             download_drawer,
             submit_drawer,
             meta_panel,
-            chapters_panel,
-            comments_panel
+            timestamps_panel
         ]
         .spacing(12)
         .padding(16)
@@ -1319,7 +1282,7 @@ pub fn view<'a>(
     .height(Length::Fill)
     .width(Length::FillPortion(7));
 
-    if !show_related {
+    if !show_related && !sidebar_show_queue {
         return main_col.into();
     }
 
@@ -1328,11 +1291,72 @@ pub fn view<'a>(
         .unwrap_or(&[]);
 
     let mut rel_col = column![
-        text("Up next / Related").size(15).color(t.text_primary),
+        row![
+            button(text(format!("Queue ({})", queue.len())).size(12))
+                .padding([5, 10])
+                .style(toggle_button_style(mode, sidebar_show_queue))
+                .on_press(Message::TogglePlayerSidebarQueue(true)),
+            button(text(format!("Related ({})", related_videos.len())).size(12))
+                .padding([5, 10])
+                .style(toggle_button_style(mode, !sidebar_show_queue))
+                .on_press(Message::TogglePlayerSidebarQueue(false)),
+        ]
+        .spacing(6),
     ]
     .spacing(10);
 
-    if related_videos.is_empty() {
+    if sidebar_show_queue {
+        if queue.is_empty() {
+            rel_col = rel_col.push(
+                container(muted_text(
+                    "Queue is empty. Click +Q on any video to line it up next.",
+                    mode,
+                    12.0,
+                ))
+                .padding(14)
+                .width(Length::Fill)
+                .style(card_style(mode)),
+            );
+        } else {
+            for (i, qv) in queue.iter().enumerate() {
+                let is_now = queue_index == Some(i);
+                let title_lbl = if is_now {
+                    format!("> {}", truncate_text(&qv.title, 34))
+                } else {
+                    format!("{}. {}", i + 1, truncate_text(&qv.title, 34))
+                };
+                rel_col = rel_col.push(
+                    container(
+                        row![
+                            button(
+                                column![
+                                    text(title_lbl)
+                                        .size(12)
+                                        .color(if is_now { t.accent } else { t.text_primary }),
+                                    muted_text(truncate_text(&qv.channel_name, 22), mode, 11.0),
+                                ]
+                                .spacing(2)
+                                .width(Length::Fill),
+                            )
+                            .padding(0)
+                            .width(Length::Fill)
+                            .style(ghost_button_style(mode))
+                            .on_press(Message::PlayQueueIndex(i)),
+                            button(text("x").size(11))
+                                .padding([4, 7])
+                                .style(outline_button_style(mode))
+                                .on_press(Message::RemoveFromQueue(i)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(8)
+                    .width(Length::Fill)
+                    .style(card_style(mode)),
+                );
+            }
+        }
+    } else if related_videos.is_empty() {
         rel_col = rel_col.push(
             container(muted_text(
                 "Related videos will appear here when available.",
