@@ -12,7 +12,9 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -177,6 +179,7 @@ object PlayerHolder {
 }
 
 class BackgroundPlaybackService : Service() {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var mediaSession: MediaSession? = null
 
     companion object {
@@ -386,8 +389,12 @@ class BackgroundPlaybackService : Service() {
             WatchkittyCore.executor.execute {
                 val bmp = WatchkittyCore.fetchBitmap(thumbUrl)
                 if (bmp != null) {
-                    PlayerHolder.currentThumbnail = bmp
-                    syncMediaSession()
+                    mainHandler.post {
+                        PlayerHolder.currentThumbnail = bmp
+                        if (mediaSession != null && PlayerHolder.player != null) {
+                            syncSessionAndNotification()
+                        }
+                    }
                 }
             }
         }

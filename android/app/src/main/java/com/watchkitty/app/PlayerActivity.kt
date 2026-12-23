@@ -87,6 +87,7 @@ class PlayerActivity : Activity() {
     private var closingExplicitly = false
 
     private lateinit var rootLayout: LinearLayout
+    private lateinit var statusSpacer: View
     private lateinit var videoFrame: FrameLayout
     private lateinit var topOverlayBar: LinearLayout
     private lateinit var detailsScroll: ScrollView
@@ -112,7 +113,7 @@ class PlayerActivity : Activity() {
     private var selectedCaptionLang: String? = null
     private var descExpanded = false
     private var isSubscribed = false
-    private var showQueueInSheet = true
+    private var showQueueInSheet = false
 
     private var prefs: JSONObject = JSONObject()
     private var sbPrefs: JSONObject = JSONObject()
@@ -212,6 +213,7 @@ class PlayerActivity : Activity() {
 
         val resumingSame = PlayerHolder.player != null &&
             PlayerHolder.currentVideoJson?.optString("id") == videoId
+        showQueueInSheet = PlayerHolder.queue.isNotEmpty()
 
         val exo = PlayerHolder.getOrCreate(this)
         player = exo
@@ -277,6 +279,7 @@ class PlayerActivity : Activity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip = isInPictureInPictureMode
         if (isInPip) {
+            statusSpacer.visibility = View.GONE
             topOverlayBar.visibility = View.GONE
             detailsScroll.visibility = View.GONE
             skipBtn.visibility = View.GONE
@@ -409,6 +412,7 @@ class PlayerActivity : Activity() {
         if (isInPip) return
         val land = isLandscapeNow()
         if (land) {
+            statusSpacer.visibility = View.GONE
             videoFrame.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             detailsScroll.visibility = View.GONE
             fsOverlayBtn.text = "Exit FS"
@@ -416,6 +420,7 @@ class PlayerActivity : Activity() {
             setSystemBarsHidden(true)
             WatchkittyCore.applySystemBarInsets(this, rootLayout, null, null, forceDarkBars = true)
         } else {
+            statusSpacer.visibility = View.VISIBLE
             val dm = resources.displayMetrics
             val videoH = (dm.widthPixels * 9 / 16).coerceAtLeast(dp(200)).coerceAtMost((dm.heightPixels * 0.42f).toInt())
             videoFrame.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, videoH)
@@ -423,7 +428,8 @@ class PlayerActivity : Activity() {
             fsOverlayBtn.text = "Full"
             queueOverlayBtn.visibility = View.GONE
             setSystemBarsHidden(false)
-            WatchkittyCore.applySystemBarInsets(this, rootLayout, videoFrame, detailsScroll, forceDarkBars = false)
+            // Keep videoFrame at FULL unobstructed 16:9 by putting the status bar inset in statusSpacer!
+            WatchkittyCore.applySystemBarInsets(this, rootLayout, statusSpacer, detailsScroll, forceDarkBars = true)
         }
         rootLayout.requestLayout()
     }
@@ -463,6 +469,12 @@ class PlayerActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(p.bg)
         }
+
+        statusSpacer = View(this).apply {
+            tag = "status_spacer"
+            setBackgroundColor(Color.BLACK)
+        }
+        rootLayout.addView(statusSpacer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0))
 
         videoFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         playerView = PlayerView(this).apply {
@@ -878,11 +890,13 @@ class PlayerActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(p.textPrimary)
         })
+        val rawPub = videoDetails?.optString("published_text").takeUnless { it.isNullOrEmpty() || it == "null" }
+            ?: videoSummary.optString("published_text").takeUnless { it.isEmpty() || it == "null" }
+        val cleanPub = rawPub?.substringBefore('T')
         val metaParts = listOfNotNull(
             videoDetails?.optString("view_count_text").takeUnless { it.isNullOrEmpty() || it == "null" }
                 ?: videoSummary.optString("view_count_text").takeUnless { it.isEmpty() || it == "null" },
-            videoDetails?.optString("published_text").takeUnless { it.isNullOrEmpty() || it == "null" }
-                ?: videoSummary.optString("published_text").takeUnless { it.isEmpty() || it == "null" }
+            cleanPub
         )
         if (metaParts.isNotEmpty()) {
             titleCard.addView(spaceH(dp(4)))

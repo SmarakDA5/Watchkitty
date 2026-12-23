@@ -168,7 +168,14 @@ object WatchkittyCore {
                 leftInset = insets.systemWindowInsetLeft
                 rightInset = insets.systemWindowInsetRight
             }
-            if (topView != null && topView === bottomView) {
+            if (topView != null && topView.tag == "status_spacer") {
+                val lp = topView.layoutParams
+                if (lp != null && lp.height != topInset) {
+                    lp.height = topInset
+                    topView.layoutParams = lp
+                }
+                bottomView?.setPadding(botBaseL + leftInset, botBaseT, botBaseR + rightInset, botBaseB + botInset)
+            } else if (topView != null && topView === bottomView) {
                 topView.setPadding(
                     topBaseL + leftInset,
                     topBaseT + topInset,

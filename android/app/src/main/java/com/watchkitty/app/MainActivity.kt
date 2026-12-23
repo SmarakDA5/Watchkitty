@@ -145,7 +145,7 @@ class MainActivity : Activity() {
                         }
                     }
                     val modeLabel = if (isTv) "Android TV mode" else "mobile mode"
-                    statusText.text = "libwatchkitty_core · $modeLabel"
+                    statusText.text = modeLabel
                     renderActiveTab()
                 }
             }
@@ -301,7 +301,7 @@ class MainActivity : Activity() {
             maxLines = 1
         })
         statusText = TextView(this).apply {
-            text = "libwatchkitty_core · ${if (isTv) "TV mode" else "mobile mode"}"
+            text = if (isTv) "TV mode" else "mobile mode"
             textSize = 11f
             setTextColor(if (WatchkittyCore.isLightTheme) p.frame else p.textMuted)
             maxLines = 1
@@ -976,9 +976,10 @@ class MainActivity : Activity() {
             setTextColor(p.textPrimary)
         })
         sInfo.addView(TextView(this).apply {
-            text = "Vertical short-form feed · swipe or D-pad up/down"
+            text = if (isTv) "Vertical feed · D-pad up/down" else "Vertical feed · swipe up/down"
             textSize = 11f
             setTextColor(p.textMuted)
+            maxLines = 1
         })
         shortsRow.addView(sInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         shortsRow.addView(smallPillBtn("Open", active = true) {
@@ -1703,27 +1704,29 @@ class MainActivity : Activity() {
                     canvas.drawLine(x(0.63f), y(0.63f), x(0.84f), y(0.84f), strokePaint)
                 }
                 IconKind.SETTINGS -> {
-                    canvas.drawCircle(x(0.50f), y(0.50f), s * 0.16f, strokePaint)
-                    for (i in 0 until 8) {
-                        val a = Math.toRadians((i * 45).toDouble())
-                        canvas.drawLine(
-                            x(0.5f) + (Math.cos(a) * s * 0.27f).toFloat(),
-                            y(0.5f) + (Math.sin(a) * s * 0.27f).toFloat(),
-                            x(0.5f) + (Math.cos(a) * s * 0.39f).toFloat(),
-                            y(0.5f) + (Math.sin(a) * s * 0.39f).toFloat(),
-                            strokePaint
-                        )
+                    // Distinct notched hexagon-nut gear silhouette (won't look like the Sun icon!)
+                    val outer = Path()
+                    val teeth = 6
+                    for (i in 0 until teeth * 2) {
+                        val angle = Math.toRadians((i * 30 - 90).toDouble())
+                        val r = if (i % 2 == 0) s * 0.40f else s * 0.30f
+                        val px = x(0.5f) + (Math.cos(angle) * r).toFloat()
+                        val py = y(0.5f) + (Math.sin(angle) * r).toFloat()
+                        if (i == 0) outer.moveTo(px, py) else outer.lineTo(px, py)
                     }
+                    outer.close()
+                    canvas.drawPath(outer, strokePaint)
+                    canvas.drawCircle(x(0.50f), y(0.50f), s * 0.14f, strokePaint)
                 }
                 IconKind.SUN -> {
-                    canvas.drawCircle(x(0.50f), y(0.50f), s * 0.18f, strokePaint)
+                    canvas.drawCircle(x(0.50f), y(0.50f), s * 0.17f, strokePaint)
                     for (i in 0 until 8) {
                         val a = Math.toRadians((i * 45).toDouble())
                         canvas.drawLine(
-                            x(0.5f) + (Math.cos(a) * s * 0.29f).toFloat(),
-                            y(0.5f) + (Math.sin(a) * s * 0.29f).toFloat(),
-                            x(0.5f) + (Math.cos(a) * s * 0.40f).toFloat(),
-                            y(0.5f) + (Math.sin(a) * s * 0.40f).toFloat(),
+                            x(0.5f) + (Math.cos(a) * s * 0.28f).toFloat(),
+                            y(0.5f) + (Math.sin(a) * s * 0.28f).toFloat(),
+                            x(0.5f) + (Math.cos(a) * s * 0.39f).toFloat(),
+                            y(0.5f) + (Math.sin(a) * s * 0.39f).toFloat(),
                             strokePaint
                         )
                     }
